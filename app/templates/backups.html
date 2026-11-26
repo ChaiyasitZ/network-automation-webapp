@@ -1,0 +1,113 @@
+{% extends "base.html" %}
+{% block title %}Backups &amp; Rollback · {{ app_name }}{% endblock %}
+{% block content %}
+<div class="topbar">
+  <div>
+    <h1 class="page-title">Cisco Configuration Backups &amp; One-Click Rollback</h1>
+    <p class="page-subtitle">Inspect running-config snapshots, compare unified diffs, and restore via Cisco Archive <code>configure replace</code>.</p>
+  </div>
+</div>
+
+<div id="rb-banner" class="alert" style="display:none;"></div>
+
+<div class="card">
+  <div class="card-header">
+    <h2 class="card-title">Stored Running-Config Snapshots</h2>
+    <form method="get" action="/backups" style="display:flex; gap:0.5rem; margin:0;">
+      <select name="device_id" onchange="this.form.submit()" style="width:240px;">
+        <option value="">All Cisco Devices</option>
+        {% for d in devices %}
+        <option value="{{ d.id }}" {% if selected_device_id == d.id %}selected{% endif %}>{{ d.name }}</option>
+        {% endfor %}
+      </select>
+    </form>
+  </div>
+  <table>
+    <thead>
+      <tr>
+        <th>ID</th>
+        <th>Cisco Device</th>
+        <th>Trigger</th>
+        <th>Label</th>
+        <th>SHA-256 Digest</th>
+        <th>Created By</th>
+        <th>Timestamp (UTC)</th>
+        <th>Actions</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for b in backups %}
+      <tr>
+        <td>#{{ b.id }}</td>
+        <td><strong>{{ device_map.get(b.device_id, 'Unknown') }}</strong></td>
+        <td><span class="badge badge-info">{{ b.trigger_type }}</span></td>
+        <td>{{ b.label }}</td>
+        <td><code>{{ b.sha256_hash[:14] }}...</code></td>
+        <td>{{ b.created_by }}</td>
+        <td style="color:var(--text-muted);">{{ b.created_at.strftime('%Y-%m-%d %H:%M:%S') }}</td>
+        <td style="display:flex; gap:0.4rem;">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="inspectBackup({{ b.id }})">Inspect / Diff</button>
+          {% if can_operate %}
+          <button type="button" class="btn btn-warning btn-sm" onclick="triggerRollback({{ b.id }})">Rollback</button>
+          {% endif %}
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="8" style="text-align:center; color:var(--text-muted);">No backups recorded yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div id="backup-viewer" class="card" style="display:none;">
+  <div class="card-header">
+    <h2 class="card-title" id="bkp-title">Snapshot Details</h2>
+  </div>
+  <div class="grid-2">
+    <div>
+      <label>Stored Running-Config Snapshot</label>
+      <pre id="bkp-config" class="terminal"></pre>
+    </div>
+    <div>
+      <label>Diff Against Current Running-Config</label>
+      <pre id="bkp-diff" class="terminal"></pre>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+async function inspectBackup(id) {
+  const res = await fetch(`/api/backups/${id}`);
+  const data = await res.json();
+  if (!res.ok) return;
+  const v = document.getElementById('backup-viewer');
+  v.style.display = 'block';
+  document.getElementById('bkp-title').textContent = `Backup #${data.id} — ${data.device_name} (${data.label})`;
+  document.getElementById('bkp-config').textContent = data.config_text;
+  document.getElementById('bkp-diff').innerHTML = data.diff_against_current
+    ? formatUnifiedDiff(data.diff_against_current)
+    : 'Live diff preview is shown automatically for connected/simulated devices.';
+  v.scrollIntoView({ behavior: 'smooth' });
+}
+
+async function triggerRollback(id) {
+  if (!confirm(`Restore Cisco running-config to Backup #${id} via 'configure replace' and save to startup-config?`)) return;
+  const banner = document.getElementById('rb-banner');
+  banner.style.display = 'block';
+  banner.className = 'alert alert-warning';
+  banner.textContent = `Executing Cisco rollback to Backup #${id}...`;
+
+  const res = await fetch(`/api/backups/${id}/rollback`, { method: 'POST' });
+  const data = await res.json();
+  if (res.ok) {
+    banner.className = 'alert alert-success';
+    banner.textContent = `Rollback Job #${data.job_id} succeeded: ${data.output}`;
+  } else {
+    banner.className = 'alert alert-danger';
+    banner.textContent = `Rollback failed: ${data.detail || 'Unknown error'}`;
+  }
+}
+</script>
+{% endblock %}

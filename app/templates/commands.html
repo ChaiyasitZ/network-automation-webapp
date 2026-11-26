@@ -1,0 +1,146 @@
+{% extends "base.html" %}
+{% block title %}Show Command Runner · {{ app_name }}{% endblock %}
+{% block content %}
+<div class="topbar">
+  <div>
+    <h1 class="page-title">Cisco Show Command Runner</h1>
+    <p class="page-subtitle">Execute read-only Cisco IOS / IOS-XE diagnostic commands and explain output with Gemini AI.</p>
+  </div>
+</div>
+
+<div class="card">
+  <div class="form-row">
+    <div>
+      <label>Target Cisco Device</label>
+      <select id="cmd-device">
+        {% for d in devices %}
+        <option value="{{ d.id }}" data-platform="{{ d.platform }}" {% if d.id == selected_device_id %}selected{% endif %}>
+          {{ d.name }} ({{ d.hardware_model }} · {{ d.transport | upper }})
+        </option>
+        {% endfor %}
+      </select>
+    </div>
+    <div style="grid-column: span 2;">
+      <label>Read-Only Cisco Command (<code>show ...</code>, <code>ping ...</code>, <code>traceroute ...</code>)</label>
+      <div style="display:flex; gap:0.5rem;">
+        <input type="text" id="cmd-input" value="show ip interface brief">
+        <button type="button" class="btn btn-primary" onclick="runShow()">Execute</button>
+      </div>
+    </div>
+  </div>
+
+  <div style="display:flex; gap:0.45rem; flex-wrap:wrap; margin-top:0.35rem;">
+    <button type="button" class="btn btn-secondary btn-sm" onclick="setPreset('show ip interface brief')">show ip interface brief</button>
+    <button type="button" class="btn btn-secondary btn-sm" onclick="setPreset('show vlan brief')">show vlan brief</button>
+    <button type="button" class="btn btn-secondary btn-sm" onclick="setPreset('show interfaces trunk')">show interfaces trunk</button>
+    <button type="button" class="btn btn-secondary btn-sm" onclick="setPreset('show ip ospf neighbor')">show ip ospf neighbor</button>
+    <button type="button" class="btn btn-secondary btn-sm" onclick="setPreset('show cdp neighbors')">show cdp neighbors</button>
+    <button type="button" class="btn btn-secondary btn-sm" onclick="setPreset('show running-config')">show running-config</button>
+    <button type="button" class="btn btn-secondary btn-sm" onclick="setPreset('show version')">show version</button>
+    <button type="button" class="btn btn-secondary btn-sm" onclick="setPreset('ping 10.10.10.1')">ping 10.10.10.1</button>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header">
+    <h2 class="card-title" id="out-header">CLI Output</h2>
+    <button type="button" id="explain-btn" class="btn btn-ai btn-sm" onclick="explainOutput()" disabled>
+      Explain Output with Gemini AI
+    </button>
+  </div>
+  <div id="cli-output" class="terminal">Select a Cisco preset or enter a read-only command above and click Execute.</div>
+</div>
+
+<div id="ai-explain-card" class="card" style="display:none;">
+  <div class="card-header">
+    <h2 class="card-title">AI Diagnostic Summary</h2>
+    <span id="ai-health-badge" class="badge badge-info">ANALYZED</span>
+  </div>
+  <p id="ai-summary" style="margin-top:0;"></p>
+  <div id="ai-root-cause" class="alert alert-warning" style="display:none;"></div>
+  <div class="grid-2">
+    <div>
+      <div class="stat-label">Key Observations</div>
+      <ul id="ai-obs"></ul>
+    </div>
+    <div>
+      <div class="stat-label">Recommended Next Checks</div>
+      <ul id="ai-actions"></ul>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+let lastOutput = '';
+let lastCommand = '';
+
+function setPreset(cmd) {
+  document.getElementById('cmd-input').value = cmd;
+  runShow();
+}
+
+async function runShow() {
+  const devId = document.getElementById('cmd-device').value;
+  const cmd = document.getElementById('cmd-input').value.trim();
+  const term = document.getElementById('cli-output');
+  document.getElementById('ai-explain-card').style.display = 'none';
+  term.textContent = `Connecting and executing '${cmd}'...`;
+
+  const res = await fetch(`/api/devices/${devId}/show`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ command: cmd })
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    term.textContent = `ERROR: ${data.detail || 'Command rejected'}`;
+    document.getElementById('explain-btn').disabled = true;
+    return;
+  }
+  lastOutput = data.output;
+  lastCommand = data.command;
+  document.getElementById('out-header').textContent = `${data.device}# ${data.command}` + (data.redacted_for_viewer ? ' (Secrets Redacted)' : '');
+  term.textContent = data.output;
+  document.getElementById('explain-btn').disabled = false;
+}
+
+async function explainOutput() {
+  if (!lastOutput) return;
+  const sel = document.getElementById('cmd-device');
+  const platform = sel.options[sel.selectedIndex].dataset.platform || 'cisco_xe';
+  const btn = document.getElementById('explain-btn');
+  btn.disabled = true;
+  btn.textContent = 'Analyzing...';
+
+  const res = await fetch('/api/ai/explain', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ command: lastCommand, output_text: lastOutput, platform })
+  });
+  const data = await res.json();
+  btn.disabled = false;
+  btn.textContent = 'Explain Output with Gemini AI';
+
+  if (!res.ok) return;
+  const card = document.getElementById('ai-explain-card');
+  card.style.display = 'block';
+  const badge = document.getElementById('ai-health-badge');
+  badge.textContent = `${data.health_status.toUpperCase()} · ${data.engine_source}`;
+  badge.className = 'badge badge-' + (data.health_status === 'healthy' ? 'success' : data.health_status);
+  document.getElementById('ai-summary').textContent = data.summary;
+
+  const rc = document.getElementById('ai-root-cause');
+  if (data.root_cause) {
+    rc.style.display = 'block';
+    rc.textContent = 'Probable Root Cause: ' + data.root_cause;
+  } else {
+    rc.style.display = 'none';
+  }
+
+  document.getElementById('ai-obs').innerHTML = (data.key_observations || []).map(x => `<li>${escapeHtml(x)}</li>`).join('');
+  document.getElementById('ai-actions').innerHTML = (data.recommended_actions || []).map(x => `<li><code>${escapeHtml(x)}</code></li>`).join('');
+}
+</script>
+{% endblock %}

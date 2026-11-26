@@ -1,0 +1,221 @@
+{% extends "base.html" %}
+{% block title %}Cisco Inventory · {{ app_name }}{% endblock %}
+{% block content %}
+<div class="topbar">
+  <div>
+    <h1 class="page-title">Cisco Device Inventory</h1>
+    <p class="page-subtitle">Physical Cisco IOS/IOS-XE routers &amp; switches (SSH / USB-Serial Console) and EVE-NG Telnet nodes.</p>
+  </div>
+</div>
+
+{% if msg %}<div class="alert alert-success">{{ msg }}</div>{% endif %}
+{% if err %}<div class="alert alert-danger">{{ err }}</div>{% endif %}
+<div id="live-banner" style="display:none;" class="alert"></div>
+
+<div class="card">
+  <div class="card-header">
+    <h2 class="card-title">Registered Devices ({{ devices | length }})</h2>
+  </div>
+  <table>
+    <thead>
+      <tr>
+        <th>Name</th>
+        <th>Platform / Model</th>
+        <th>Connection</th>
+        <th>Mgmt Interface</th>
+        <th>Archive Path</th>
+        <th>Status</th>
+        <th>Actions</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for d in devices %}
+      <tr>
+        <td>
+          <strong>{{ d.name }}</strong>
+          <div style="font-size:0.76rem; color:var(--text-muted);">{{ d.site }} · {{ d.environment }}</div>
+        </td>
+        <td>
+          <code>{{ d.platform }}</code> · {{ d.hardware_model }}
+          <div style="font-size:0.75rem; color:var(--text-muted);">IOS {{ d.ios_version }}{% if d.legacy_ssh %} · Legacy SSH KEX{% endif %}</div>
+        </td>
+        <td>
+          <span class="badge badge-info">{{ d.transport | upper }}</span>
+          {% if d.transport == 'serial' %}
+            <code>{{ d.serial_port }}</code> ({{ d.baudrate }})
+          {% else %}
+            <code>{{ d.hostname_or_ip }}:{{ d.port }}</code>
+          {% endif %}
+        </td>
+        <td><code>{{ d.mgmt_interface }}</code></td>
+        <td><code>{{ d.archive_path }}</code></td>
+        <td><span id="status-badge-{{ d.id }}" class="badge badge-{{ d.last_status }}">{{ d.last_status | upper }}</span></td>
+        <td style="display:flex; gap:0.4rem; flex-wrap:wrap;">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="testDevice({{ d.id }})">Test</button>
+          {% if can_operate %}
+          <button type="button" class="btn btn-primary btn-sm" onclick="backupDevice({{ d.id }})">Backup</button>
+          {% endif %}
+          <a href="/commands?device_id={{ d.id }}" class="btn btn-secondary btn-sm">Show</a>
+          {% if can_manage_devices %}
+          <form method="post" action="/devices/{{ d.id }}/delete" style="margin:0;" onsubmit="return confirm('Remove device {{ d.name }} and its history?');">
+            <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+          </form>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+{% if can_manage_devices %}
+<div class="card">
+  <div class="card-header">
+    <h2 class="card-title">Add Physical Cisco Device or EVE-NG Node</h2>
+    <span class="badge badge-info">Credentials Encrypted with Fernet</span>
+  </div>
+  <form method="post" action="/devices/create">
+    <div class="form-row">
+      <div>
+        <label>Device Hostname *</label>
+        <input type="text" name="name" placeholder="e.g. CORE-CAT9300-01" required>
+      </div>
+      <div>
+        <label>Cisco Platform *</label>
+        <select name="platform">
+          <option value="cisco_xe">Cisco IOS-XE (cisco_xe)</option>
+          <option value="cisco_ios">Cisco IOS Classic (cisco_ios)</option>
+        </select>
+      </div>
+      <div>
+        <label>Hardware Model</label>
+        <input type="text" name="hardware_model" value="Catalyst 9300">
+      </div>
+      <div>
+        <label>IOS / IOS-XE Version</label>
+        <input type="text" name="ios_version" value="17.9.4a">
+      </div>
+    </div>
+
+    <div class="form-row">
+      <div>
+        <label>Connection Transport *</label>
+        <select name="transport" id="transport-select" onchange="toggleSerialFields()">
+          <option value="ssh">SSH (Management Network)</option>
+          <option value="serial">Physical Console Cable (USB-Serial COM / ttyUSB)</option>
+          <option value="telnet">Console Telnet (EVE-NG / Terminal Server)</option>
+          <option value="simulator">Built-in Cisco Lab Simulator</option>
+        </select>
+      </div>
+      <div>
+        <label>IP Address / EVE-NG Host *</label>
+        <input type="text" name="hostname_or_ip" value="10.10.10.50" required>
+      </div>
+      <div>
+        <label>TCP Port (22 SSH / 32769 EVE-NG)</label>
+        <input type="number" name="port" value="22">
+      </div>
+      <div id="serial-port-wrap" style="display:none;">
+        <label>Serial Port (e.g. COM3 or /dev/ttyUSB0)</label>
+        <input type="text" name="serial_port" placeholder="COM3">
+      </div>
+      <div id="baud-wrap" style="display:none;">
+        <label>Baud Rate</label>
+        <input type="number" name="baudrate" value="9600">
+      </div>
+    </div>
+
+    <div class="form-row">
+      <div>
+        <label>Username</label>
+        <input type="text" name="username" value="admin">
+      </div>
+      <div>
+        <label>SSH / Line Password (Encrypted)</label>
+        <input type="password" name="password" placeholder="Device login password">
+      </div>
+      <div>
+        <label>Cisco Enable Secret (Encrypted)</label>
+        <input type="password" name="enable_secret" placeholder="Privileged EXEC secret">
+      </div>
+      <div>
+        <label>Environment</label>
+        <select name="environment">
+          <option value="production">Production Hardware</option>
+          <option value="staging">Staging Hardware</option>
+          <option value="eve-ng-lab">EVE-NG Virtual Lab</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="form-row">
+      <div>
+        <label>Management Interface (Lockout Guard)</label>
+        <input type="text" name="mgmt_interface" value="Vlan10" placeholder="e.g. Vlan10 or GigabitEthernet0/0">
+      </div>
+      <div>
+        <label>Cisco Archive Flash Path (for configure replace)</label>
+        <input type="text" name="archive_path" value="flash:netauto-backup.cfg">
+      </div>
+      <div>
+        <label>Site / Rack Location</label>
+        <input type="text" name="site" value="Main Data Center">
+      </div>
+    </div>
+
+    <label class="check-inline">
+      <input type="checkbox" name="legacy_ssh" value="true">
+      Enable Legacy Cisco SSH KEX/Ciphers (for older Catalyst 2960/3560/3750 &amp; ISR G2 hardware)
+    </label>
+
+    <div class="form-group" style="margin-top:0.6rem;">
+      <label>Notes</label>
+      <input type="text" name="notes" placeholder="Optional rack, console server port, or topology notes">
+    </div>
+
+    <button type="submit" class="btn btn-primary">Save Cisco Device</button>
+  </form>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+function toggleSerialFields() {
+  const mode = document.getElementById('transport-select').value;
+  const showSerial = mode === 'serial';
+  document.getElementById('serial-port-wrap').style.display = showSerial ? 'block' : 'none';
+  document.getElementById('baud-wrap').style.display = showSerial ? 'block' : 'none';
+}
+
+function showBanner(ok, text) {
+  const el = document.getElementById('live-banner');
+  el.style.display = 'block';
+  el.className = 'alert ' + (ok ? 'alert-success' : 'alert-danger');
+  el.textContent = text;
+}
+
+async function testDevice(id) {
+  showBanner(true, 'Testing Cisco session and privileged EXEC prompt...');
+  const res = await fetch(`/api/devices/${id}/test`, { method: 'POST' });
+  const data = await res.json();
+  const badge = document.getElementById(`status-badge-${id}`);
+  if (badge && data.status) {
+    badge.className = `badge badge-${data.status}`;
+    badge.textContent = data.status.toUpperCase();
+  }
+  showBanner(Boolean(data.ok), data.message || data.detail || 'Connection check finished.');
+}
+
+async function backupDevice(id) {
+  showBanner(true, 'Fetching running-config and storing SHA-256 snapshot...');
+  const res = await fetch(`/api/devices/${id}/backup`, { method: 'POST' });
+  const data = await res.json();
+  if (res.ok) {
+    showBanner(true, `Backup #${data.backup_id} saved for ${data.device} (SHA-256: ${data.sha256.slice(0, 12)}...).`);
+  } else {
+    showBanner(false, data.detail || 'Backup failed.');
+  }
+}
+</script>
+{% endblock %}

@@ -1,0 +1,207 @@
+{% extends "base.html" %}
+{% block title %}Gemini AI Studio · {{ app_name }}{% endblock %}
+{% block content %}
+<div class="topbar">
+  <div>
+    <h1 class="page-title">Gemini AI Cisco Assistant &amp; Sanitizer Studio</h1>
+    <p class="page-subtitle">Human-in-the-loop Cisco CLI/Jinja2 generation, secret redaction preview, and pre-push risk analysis (<code>store=False</code>).</p>
+  </div>
+</div>
+
+<div class="grid-2">
+  <div class="card">
+    <div class="card-header">
+      <h2 class="card-title">AI Cisco CLI &amp; Jinja2 Generator</h2>
+      <span class="badge badge-ai">Human-in-the-Loop</span>
+    </div>
+
+    <div class="form-group">
+      <label>Context Device Profile (Optional)</label>
+      <select id="ai-dev-id">
+        <option value="">Generic Cisco IOS-XE Catalyst 9300 (17.9.4a)</option>
+        {% for d in devices %}
+        <option value="{{ d.id }}">{{ d.name }} — {{ d.hardware_model }} ({{ d.platform }}, {{ d.ios_version }})</option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <div class="form-group">
+      <label>Describe Desired Cisco Configuration in Plain English</label>
+      <textarea id="ai-intent" rows="4" placeholder="e.g. Create VLAN 40 named GUEST_WIFI and safely add it to trunk port GigabitEthernet1/0/48 without removing existing VLANs.">Create VLAN 40 named GUEST_WIFI and safely add it to trunk port GigabitEthernet1/0/48 without removing existing VLANs.</textarea>
+    </div>
+
+    <button type="button" id="gen-btn" class="btn btn-ai" onclick="generateDraft()" {% if not can_operate %}disabled{% endif %}>
+      Generate Cisco Draft &amp; Jinja2 Template
+    </button>
+
+    <div id="gen-result" style="display:none; margin-top:1rem;">
+      <div style="font-size:0.8rem; color:var(--text-muted); margin-bottom:0.4rem;">
+        Engine: <code id="gen-engine"></code>
+      </div>
+      <p id="gen-explain" style="font-size:0.86rem;"></p>
+
+      <label>Generated Cisco CLI Preview</label>
+      <pre id="gen-cli" class="terminal" style="max-height:160px; margin-bottom:0.75rem;"></pre>
+
+      <label>Reusable Jinja2 Template</label>
+      <pre id="gen-j2" class="terminal" style="max-height:160px; margin-bottom:0.75rem;"></pre>
+
+      <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+        <button type="button" class="btn btn-primary btn-sm" onclick="sendToSafeDeploy()">Send CLI to Safe Config Push</button>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="saveGeneratedTemplate()">Save to Template Library</button>
+      </div>
+      <div id="gen-save-feedback" class="alert" style="display:none; margin-top:0.65rem;"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-header">
+      <h2 class="card-title">Cisco Risk Auditor &amp; Secret Sanitizer Sandbox</h2>
+      <span class="badge badge-info">Auto &lt;REDACTED&gt;</span>
+    </div>
+
+    <div class="form-row">
+      <div>
+        <label>Cisco Platform</label>
+        <select id="aud-platform">
+          <option value="cisco_xe">cisco_xe (IOS-XE)</option>
+          <option value="cisco_ios">cisco_ios (IOS Classic)</option>
+        </select>
+      </div>
+      <div>
+        <label>Management Interface</label>
+        <input type="text" id="aud-mgmt" value="Vlan10">
+      </div>
+    </div>
+
+    <div class="form-group">
+      <label>Paste Cisco Config / Candidate CLI to Inspect (Try testing risky commands &amp; secrets!)</label>
+      <textarea id="aud-cli" class="code-box" rows="7">enable secret 9 $9$RealSecretHashShouldBeRedacted
+snmp-server community SuperSecretCorpRO RO
+interface GigabitEthernet1/0/48
+ switchport trunk allowed vlan 99
+interface Vlan10
+ shutdown
+router ospf 1
+ network 10.20.0.0 255.255.255.0 area 0</textarea>
+    </div>
+
+    <button type="button" class="btn btn-primary" onclick="runStandaloneAudit()">Sanitize &amp; Audit Cisco Config</button>
+
+    <div id="aud-result" style="display:none; margin-top:1rem;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.5rem;">
+        <span id="aud-risk-badge" class="badge badge-info"></span>
+        <span style="font-size:0.8rem; color:var(--text-muted);">Redacted Secrets: <strong id="aud-redactions">0</strong></span>
+      </div>
+
+      <label>Sanitized Payload Sent to AI (Secrets Stripped)</label>
+      <pre id="aud-sanitized" class="terminal" style="max-height:140px; margin-bottom:0.75rem;"></pre>
+
+      <div id="aud-findings"></div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+let currentDraft = null;
+
+async function generateDraft() {
+  const btn = document.getElementById('gen-btn');
+  btn.disabled = true;
+  btn.textContent = 'Generating...';
+  const devVal = document.getElementById('ai-dev-id').value;
+  const res = await fetch('/api/ai/generate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      intent: document.getElementById('ai-intent').value,
+      device_id: devVal ? Number(devVal) : null
+    })
+  });
+  const data = await res.json();
+  btn.disabled = false;
+  btn.textContent = 'Generate Cisco Draft & Jinja2 Template';
+  if (!res.ok) {
+    alert(data.detail || 'Generation failed');
+    return;
+  }
+  currentDraft = data;
+  document.getElementById('gen-result').style.display = 'block';
+  document.getElementById('gen-engine').textContent = data.engine_source;
+  document.getElementById('gen-explain').textContent = data.explanation;
+  document.getElementById('gen-cli').textContent = data.cli_commands;
+  document.getElementById('gen-j2').textContent = data.jinja2_template;
+}
+
+function sendToSafeDeploy() {
+  if (!currentDraft) return;
+  sessionStorage.setItem('ai_draft_cli', currentDraft.cli_commands);
+  const devVal = document.getElementById('ai-dev-id').value;
+  window.location.href = '/deploy' + (devVal ? `?device_id=${devVal}` : '');
+}
+
+async function saveGeneratedTemplate() {
+  if (!currentDraft) return;
+  const name = prompt('Enter a unique name for this Cisco Jinja2 template:', 'AI Cisco Config - ' + new Date().toISOString().slice(11, 19));
+  if (!name) return;
+  const fb = document.getElementById('gen-save-feedback');
+  const res = await fetch('/api/templates', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name,
+      category: 'Custom / AI Generated',
+      platform: 'all_cisco',
+      description: currentDraft.explanation,
+      jinja2_body: currentDraft.jinja2_template,
+      variables: currentDraft.variables || [],
+      sample_check_commands: (currentDraft.verification_commands || ['show ip interface brief']).join('\n'),
+      is_ai_generated: true
+    })
+  });
+  const data = await res.json();
+  fb.style.display = 'block';
+  if (res.ok) {
+    fb.className = 'alert alert-success';
+    fb.innerHTML = `Saved as Template <strong>${escapeHtml(data.name)}</strong>! <a href="/deploy?template_id=${data.id}">Open in Safe Push &rarr;</a>`;
+  } else {
+    fb.className = 'alert alert-danger';
+    fb.textContent = data.detail || 'Could not save template.';
+  }
+}
+
+async function runStandaloneAudit() {
+  const res = await fetch('/api/ai/audit', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      candidate_commands: document.getElementById('aud-cli').value,
+      platform: document.getElementById('aud-platform').value,
+      mgmt_interface: document.getElementById('aud-mgmt').value
+    })
+  });
+  const data = await res.json();
+  if (!res.ok) return;
+
+  document.getElementById('aud-result').style.display = 'block';
+  const b = document.getElementById('aud-risk-badge');
+  b.className = `badge badge-${data.audit.risk_level}`;
+  b.textContent = `OVERALL RISK: ${data.audit.risk_level.toUpperCase()}` + (data.audit.lockout_risk ? ' · LOCKOUT HAZARD' : '');
+  document.getElementById('aud-redactions').textContent = `${data.audit.sanitized_redactions} (${(data.audit.redacted_categories || []).join(', ') || 'none'})`;
+  document.getElementById('aud-sanitized').textContent = data.sanitized_candidate;
+
+  const list = data.audit.findings || [];
+  document.getElementById('aud-findings').innerHTML = list.length === 0
+    ? `<div class="alert alert-success">${escapeHtml(data.audit.summary)}</div>`
+    : list.map(f => `
+      <div class="alert alert-${f.severity === 'critical' || f.severity === 'high' ? 'danger' : 'warning'}" style="margin-bottom:0.5rem;">
+        <div><strong>[${escapeHtml(f.severity.toUpperCase())} · ${escapeHtml(f.category)}]</strong> <code>${escapeHtml(f.line_reference)}</code></div>
+        <div>${escapeHtml(f.message)}</div>
+        <div style="font-size:0.8rem; margin-top:0.2rem;">Fix: <code>${escapeHtml(f.remediation)}</code></div>
+      </div>
+    `).join('');
+}
+</script>
+{% endblock %}

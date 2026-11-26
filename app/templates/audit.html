@@ -1,0 +1,121 @@
+{% extends "base.html" %}
+{% block title %}Audit Log &amp; RBAC · {{ app_name }}{% endblock %}
+{% block content %}
+<div class="topbar">
+  <div>
+    <h1 class="page-title">Tamper-Evident Audit Log, Jobs &amp; RBAC</h1>
+    <p class="page-subtitle">Immutable SHA-256 hash-chained operational audit trail and role-based access control.</p>
+  </div>
+  <div>
+    {% if chain_ok %}
+    <span class="badge badge-success" style="font-size:0.84rem; padding:0.4rem 0.8rem;">
+      Hash Chain Verified ({{ total_checked }} entries intact)
+    </span>
+    {% else %}
+    <span class="badge badge-critical" style="font-size:0.84rem; padding:0.4rem 0.8rem;">
+      Tamper Alert at Entry #{{ tampered_id }}
+    </span>
+    {% endif %}
+  </div>
+</div>
+
+{% if msg %}<div class="alert alert-success">{{ msg }}</div>{% endif %}
+{% if err %}<div class="alert alert-danger">{{ err }}</div>{% endif %}
+
+<div class="card">
+  <div class="card-header">
+    <h2 class="card-title">Append-Only Security &amp; Change Audit Trail</h2>
+  </div>
+  <table>
+    <thead>
+      <tr>
+        <th>ID</th>
+        <th>Timestamp (UTC)</th>
+        <th>Actor</th>
+        <th>Role</th>
+        <th>Action</th>
+        <th>Target</th>
+        <th>Outcome</th>
+        <th>Entry Hash</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for log in audit_logs %}
+      <tr>
+        <td>#{{ log.id }}</td>
+        <td style="color:var(--text-muted);">{{ log.timestamp.strftime('%Y-%m-%d %H:%M:%S') }}</td>
+        <td><strong>{{ log.actor }}</strong></td>
+        <td><span class="badge badge-info">{{ log.actor_role }}</span></td>
+        <td><code>{{ log.action }}</code></td>
+        <td>{{ log.target_type }}: <strong>{{ log.target_name }}</strong></td>
+        <td><span class="badge badge-{{ log.status }}">{{ log.status | upper }}</span></td>
+        <td><code title="Prev: {{ log.prev_hash }}">{{ log.entry_hash[:12] }}...</code></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+{% if can_admin %}
+<div class="grid-2">
+  <div class="card">
+    <div class="card-header">
+      <h2 class="card-title">RBAC User Accounts</h2>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th>Username</th>
+          <th>Full Name</th>
+          <th>Role</th>
+          <th>Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for u in users_list %}
+        <tr>
+          <td><strong>{{ u.username }}</strong></td>
+          <td>{{ u.full_name }}</td>
+          <td><span class="badge badge-info">{{ u.role | upper }}</span></td>
+          <td><span class="badge badge-online">{% if u.is_active %}ACTIVE{% else %}DISABLED{% endif %}</span></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <div class="card-header">
+      <h2 class="card-title">Create User Account (Admin Only)</h2>
+    </div>
+    <form method="post" action="/users/create">
+      <div class="form-row">
+        <div>
+          <label>Username *</label>
+          <input type="text" name="username" required>
+        </div>
+        <div>
+          <label>Full Name *</label>
+          <input type="text" name="full_name" required>
+        </div>
+      </div>
+      <div class="form-row">
+        <div>
+          <label>Password (min 6 chars) *</label>
+          <input type="password" name="password" required>
+        </div>
+        <div>
+          <label>RBAC Role *</label>
+          <select name="role">
+            <option value="viewer">Viewer (Read-Only + Redacted)</option>
+            <option value="operator">Operator (Show, AI, Push, Rollback)</option>
+            <option value="admin">Admin (Full Inventory &amp; User Control)</option>
+          </select>
+        </div>
+      </div>
+      <button type="submit" class="btn btn-primary">Create RBAC User</button>
+    </form>
+  </div>
+</div>
+{% endif %}
+{% endblock %}

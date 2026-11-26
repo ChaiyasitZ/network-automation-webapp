@@ -1,0 +1,135 @@
+{% extends "base.html" %}
+{% block title %}Jinja2 Templates · {{ app_name }}{% endblock %}
+{% block content %}
+<div class="topbar">
+  <div>
+    <h1 class="page-title">Cisco Jinja2 Template Library</h1>
+    <p class="page-subtitle">Standardized, parameterized Cisco IOS &amp; IOS-XE configuration templates.</p>
+  </div>
+  <a href="/ai" class="btn btn-ai">Draft New Template with Gemini AI</a>
+</div>
+
+{% if msg %}<div class="alert alert-success">{{ msg }}</div>{% endif %}
+{% if err %}<div class="alert alert-danger">{{ err }}</div>{% endif %}
+
+<div class="grid-2">
+  {% for t in templates_list %}
+  <div class="card" style="margin-bottom:0;">
+    <div class="card-header">
+      <div>
+        <h2 class="card-title">{{ t.name }}</h2>
+        <div style="font-size:0.78rem; color:var(--text-muted);">{{ t.category }} · Platform: <code>{{ t.platform }}</code></div>
+      </div>
+      {% if t.is_ai_generated %}
+      <span class="badge badge-ai">AI Assisted</span>
+      {% else %}
+      <span class="badge badge-success">Standard</span>
+      {% endif %}
+    </div>
+    <p style="font-size:0.86rem; color:var(--text-muted); margin-top:0;">{{ t.description }}</p>
+    <pre class="terminal" style="max-height:175px; margin-bottom:0.8rem;">{{ t.jinja2_body }}</pre>
+    <div style="display:flex; justify-content:space-between; align-items:center;">
+      <a href="/deploy?template_id={{ t.id }}" class="btn btn-primary btn-sm">Use in Safe Push</a>
+      {% if can_admin %}
+      <form method="post" action="/templates/{{ t.id }}/delete" style="margin:0;" onsubmit="return confirm('Delete template {{ t.name }}?');">
+        <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+      </form>
+      {% endif %}
+    </div>
+  </div>
+  {% endfor %}
+</div>
+
+{% if can_operate %}
+<div class="card" style="margin-top:1.5rem;">
+  <div class="card-header">
+    <h2 class="card-title">Create Standardized Cisco Jinja2 Template</h2>
+  </div>
+  <div id="tmpl-save-msg" class="alert" style="display:none;"></div>
+  <div class="form-row">
+    <div>
+      <label>Template Name *</label>
+      <input type="text" id="new-tmpl-name" placeholder="e.g. Cisco Voice + Data Access Port">
+    </div>
+    <div>
+      <label>Category</label>
+      <select id="new-tmpl-cat">
+        <option value="Switching / VLAN">Switching / VLAN</option>
+        <option value="Routing / OSPF & BGP">Routing / OSPF &amp; BGP</option>
+        <option value="Security / ACL & VTY">Security / ACL &amp; VTY</option>
+        <option value="System / Hardening">System / Hardening</option>
+      </select>
+    </div>
+    <div>
+      <label>Target Cisco OS</label>
+      <select id="new-tmpl-plat">
+        <option value="all_cisco">All Cisco IOS / IOS-XE</option>
+        <option value="cisco_xe">Cisco IOS-XE Only</option>
+        <option value="cisco_ios">Cisco IOS Classic Only</option>
+      </select>
+    </div>
+  </div>
+  <div class="form-group">
+    <label>Description</label>
+    <input type="text" id="new-tmpl-desc" placeholder="Describe when operators should use this template">
+  </div>
+  <div class="grid-2">
+    <div class="form-group">
+      <label>Jinja2 CLI Body *</label>
+      <textarea id="new-tmpl-body" class="code-box" rows="6" placeholder="interface {{ interface_name }}&#10; switchport access vlan {{ vlan_id }}"></textarea>
+    </div>
+    <div class="form-group">
+      <label>Variables JSON Schema</label>
+      <textarea id="new-tmpl-vars" class="code-box" rows="6">[
+  {"name": "interface_name", "label": "Interface", "type": "interface", "default": "GigabitEthernet1/0/5", "required": true},
+  {"name": "vlan_id", "label": "VLAN ID", "type": "vlan_id", "default": "20", "required": true}
+]</textarea>
+    </div>
+  </div>
+  <div class="form-group">
+    <label>Recommended Post-Check Commands (one per line)</label>
+    <textarea id="new-tmpl-checks" class="code-box" rows="2">show ip interface brief&#10;show vlan brief</textarea>
+  </div>
+  <button type="button" class="btn btn-primary" onclick="saveManualTemplate()">Save Template</button>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+async function saveManualTemplate() {
+  const msg = document.getElementById('tmpl-save-msg');
+  let vars = [];
+  try {
+    vars = JSON.parse(document.getElementById('new-tmpl-vars').value || '[]');
+  } catch (e) {
+    msg.style.display = 'block';
+    msg.className = 'alert alert-danger';
+    msg.textContent = 'Variables JSON Schema is not valid JSON.';
+    return;
+  }
+  const res = await fetch('/api/templates', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: document.getElementById('new-tmpl-name').value,
+      category: document.getElementById('new-tmpl-cat').value,
+      platform: document.getElementById('new-tmpl-plat').value,
+      description: document.getElementById('new-tmpl-desc').value,
+      jinja2_body: document.getElementById('new-tmpl-body').value,
+      variables: vars,
+      sample_check_commands: document.getElementById('new-tmpl-checks').value,
+      is_ai_generated: false
+    })
+  });
+  const data = await res.json();
+  if (res.ok) {
+    window.location.href = '/templates?msg=Template+saved+successfully';
+  } else {
+    msg.style.display = 'block';
+    msg.className = 'alert alert-danger';
+    msg.textContent = data.detail || 'Failed to save template.';
+  }
+}
+</script>
+{% endblock %}

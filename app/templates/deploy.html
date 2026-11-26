@@ -1,0 +1,318 @@
+{% extends "base.html" %}
+{% block title %}Safe Config Push · {{ app_name }}{% endblock %}
+{% block content %}
+<div class="topbar">
+  <div>
+    <h1 class="page-title">Safe Cisco Config Push &amp; Pre/Post Verification</h1>
+    <p class="page-subtitle">Workflow: Render Jinja2 / Draft → Preview Diff &amp; AI Risk Audit → Backup → Revert Timer + Push → Post-Check → Write Memory.</p>
+  </div>
+</div>
+
+{% if not can_operate %}
+<div class="alert alert-warning">You are signed in as <strong>VIEWER</strong>. Switch to an <code>operator</code> or <code>admin</code> account to preview and push configurations.</div>
+{% endif %}
+
+<div class="grid-2">
+  <div class="card">
+    <div class="card-header">
+      <h2 class="card-title">1. Target Device &amp; Configuration Source</h2>
+    </div>
+
+    <div class="form-group">
+      <label>Target Cisco Device</label>
+      <select id="deploy-device">
+        {% for d in devices %}
+        <option value="{{ d.id }}" {% if d.id == selected_device_id %}selected{% endif %}>
+          {{ d.name }} — {{ d.hardware_model }} ({{ d.platform }}, {{ d.transport | upper }}, Mgmt: {{ d.mgmt_interface }})
+        </option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <div class="form-group">
+      <label>Configuration Input Mode</label>
+      <select id="deploy-mode" onchange="onModeChange()">
+        <option value="template">Validated Jinja2 Template</option>
+        <option value="raw">Custom / AI-Drafted Cisco CLI</option>
+      </select>
+    </div>
+
+    <div id="template-mode-box">
+      <div class="form-group">
+        <label>Select Cisco Template</label>
+        <select id="deploy-template" onchange="renderTemplateForm()">
+          {% for t in templates_list %}
+          <option value="{{ t.id }}" {% if t.id == selected_template_id %}selected{% endif %}>
+            [{{ t.category }}] {{ t.name }}
+          </option>
+          {% endfor %}
+        </select>
+      </div>
+      <p id="tmpl-desc" style="font-size:0.83rem; color:var(--text-muted); margin-top:0;"></p>
+      <div id="dynamic-vars"></div>
+      <details style="margin-bottom:0.85rem;">
+        <summary style="cursor:pointer; font-size:0.82rem; color:var(--cisco-cyan);">View Underlying Jinja2 Template</summary>
+        <pre id="tmpl-body-view" class="terminal" style="margin-top:0.5rem; max-height:180px;"></pre>
+      </details>
+    </div>
+
+    <div id="raw-mode-box" style="display:none;">
+      <div class="form-group">
+        <label>Candidate Cisco IOS / IOS-XE Configuration Commands</label>
+        <textarea id="raw-cli-input" class="code-box" rows="8" placeholder="vlan 40&#10; name LAB_USERS&#10;interface GigabitEthernet1/0/48&#10; switchport trunk allowed vlan add 40"></textarea>
+      </div>
+    </div>
+
+    <button type="button" class="btn btn-ai" onclick="previewAndAudit()" {% if not can_operate %}disabled{% endif %}>
+      Preview Diff &amp; Run AI Risk Audit
+    </button>
+  </div>
+
+  <div class="card">
+    <div class="card-header">
+      <h2 class="card-title">2. Pre-Push Diff &amp; Gemini Risk Guardrail</h2>
+      <span id="audit-badge" class="badge badge-unknown">AWAITING PREVIEW</span>
+    </div>
+
+    <div id="preview-error" class="alert alert-danger" style="display:none;"></div>
+    <div id="lockout-banner" class="alert alert-danger" style="display:none;">
+      <strong>CRITICAL LOCKOUT WARNING:</strong> This change modifies a management/uplink interface, trunk VLAN list, or VTY access policy in a way that can sever SSH access!
+    </div>
+
+    <div id="preview-panel" style="display:none;">
+      <div style="font-size:0.8rem; color:var(--text-muted); margin-bottom:0.5rem;">
+        Baseline source: <code id="baseline-source"></code> · Secrets redacted before AI audit: <strong id="redaction-count">0</strong>
+      </div>
+
+      <label>Rendered Cisco CLI Commands</label>
+      <pre id="rendered-cli" class="terminal" style="max-height:150px; margin-bottom:0.8rem;"></pre>
+
+      <label>Unified Configuration Diff vs Running-Config</label>
+      <pre id="diff-view" class="terminal" style="max-height:190px; margin-bottom:0.85rem;"></pre>
+
+      <div id="findings-box" style="margin-bottom:0.9rem;"></div>
+
+      <div style="border-top:1px solid var(--border); padding-top:0.85rem;">
+        <div class="form-group">
+          <label>Pre/Post Verification Commands (one per line)</label>
+          <textarea id="check-cmds" class="code-box" rows="3">show ip interface brief</textarea>
+        </div>
+
+        <label class="check-inline">
+          <input type="checkbox" id="opt-revert" checked>
+          Arm Cisco Revert Timer (<code>configure terminal revert timer 2</code>) against SSH lockout
+        </label>
+        <label class="check-inline">
+          <input type="checkbox" id="opt-autorollback" checked>
+          Automatic Cisco Rollback (<code>configure replace</code>) if Post-Check fails
+        </label>
+        <label class="check-inline">
+          <input type="checkbox" id="opt-writemem" checked>
+          Save to NVRAM (<code>write memory</code>) only after Post-Checks pass
+        </label>
+
+        <button type="button" id="push-btn" class="btn btn-success" style="margin-top:0.65rem; width:100%;" onclick="executeSafePush()">
+          Confirm &amp; Execute Safe Push to Cisco Device
+        </button>
+      </div>
+    </div>
+
+    <div id="preview-placeholder" style="color:var(--text-muted); font-size:0.88rem; padding:1.5rem 0;">
+      Click <strong>Preview Diff &amp; Run AI Risk Audit</strong> to render commands, inspect the unified diff, and check for Cisco trunk/lockout/syntax hazards before pushing.
+    </div>
+  </div>
+</div>
+
+<div id="execution-report" class="card" style="display:none;">
+  <div class="card-header">
+    <h2 class="card-title" id="exec-title">Job Execution Report</h2>
+    <span id="exec-status-badge" class="badge badge-info">RUNNING</span>
+  </div>
+  <div id="exec-error" class="alert alert-danger" style="display:none;"></div>
+  <div class="grid-2">
+    <div>
+      <label>Pre-Check Baseline Output</label>
+      <pre id="exec-pre" class="terminal" style="max-height:220px;"></pre>
+    </div>
+    <div>
+      <label>Cisco CLI Push Transcript</label>
+      <pre id="exec-push" class="terminal" style="max-height:220px;"></pre>
+    </div>
+  </div>
+  <div class="grid-2" style="margin-top:0.85rem;">
+    <div>
+      <label>Post-Check Verification Output</label>
+      <pre id="exec-post" class="terminal" style="max-height:220px;"></pre>
+    </div>
+    <div id="exec-rb-wrap" style="display:none;">
+      <label>Automatic Cisco Rollback Output</label>
+      <pre id="exec-rb" class="terminal" style="max-height:220px;"></pre>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const TEMPLATES = {{ templates_json | safe }};
+let stagedCandidateCli = '';
+let stagedTemplateId = null;
+
+function onModeChange() {
+  const mode = document.getElementById('deploy-mode').value;
+  document.getElementById('template-mode-box').style.display = mode === 'template' ? 'block' : 'none';
+  document.getElementById('raw-mode-box').style.display = mode === 'raw' ? 'block' : 'none';
+}
+
+function renderTemplateForm() {
+  const selId = Number(document.getElementById('deploy-template').value);
+  const tmpl = TEMPLATES.find(t => t.id === selId);
+  const container = document.getElementById('dynamic-vars');
+  if (!tmpl) return;
+
+  document.getElementById('tmpl-desc').textContent = tmpl.description || '';
+  document.getElementById('tmpl-body-view').textContent = tmpl.jinja2_body;
+  document.getElementById('check-cmds').value = tmpl.sample_check_commands || 'show ip interface brief';
+
+  container.innerHTML = (tmpl.variables || []).map(v => `
+    <div class="form-group">
+      <label>${escapeHtml(v.label || v.name)} <span style="font-weight:400;">(${escapeHtml(v.type)})</span></label>
+      <input type="text" class="tmpl-var-input" data-var-name="${escapeHtml(v.name)}" value="${escapeHtml(v.default || '')}">
+    </div>
+  `).join('');
+}
+
+async function previewAndAudit() {
+  const devId = Number(document.getElementById('deploy-device').value);
+  const mode = document.getElementById('deploy-mode').value;
+  const errEl = document.getElementById('preview-error');
+  errEl.style.display = 'none';
+  document.getElementById('execution-report').style.display = 'none';
+
+  const payload = { device_id: devId, variables: {} };
+  if (mode === 'template') {
+    payload.template_id = Number(document.getElementById('deploy-template').value);
+    document.querySelectorAll('.tmpl-var-input').forEach(inp => {
+      payload.variables[inp.dataset.varName] = inp.value;
+    });
+  } else {
+    payload.raw_cli = document.getElementById('raw-cli-input').value;
+  }
+
+  const res = await fetch('/api/deploy/preview', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    errEl.style.display = 'block';
+    errEl.textContent = data.detail || 'Preview validation failed.';
+    return;
+  }
+
+  stagedCandidateCli = data.candidate_commands;
+  stagedTemplateId = mode === 'template' ? payload.template_id : null;
+
+  document.getElementById('preview-placeholder').style.display = 'none';
+  document.getElementById('preview-panel').style.display = 'block';
+  document.getElementById('baseline-source').textContent = data.config_source;
+  document.getElementById('redaction-count').textContent = data.audit.sanitized_redactions;
+  document.getElementById('rendered-cli').textContent = data.candidate_commands;
+  document.getElementById('diff-view').innerHTML = formatUnifiedDiff(data.diff_text);
+
+  const badge = document.getElementById('audit-badge');
+  badge.className = `badge badge-${data.audit.risk_level}`;
+  badge.textContent = `RISK: ${data.audit.risk_level.toUpperCase()} (${data.audit.engine_source})`;
+
+  document.getElementById('lockout-banner').style.display = data.audit.lockout_risk ? 'block' : 'none';
+
+  const findings = data.audit.findings || [];
+  const fBox = document.getElementById('findings-box');
+  if (findings.length === 0) {
+    fBox.innerHTML = `<div class="alert alert-success" style="margin-bottom:0;">${escapeHtml(data.audit.summary)}</div>`;
+  } else {
+    fBox.innerHTML = findings.map(f => `
+      <div class="alert alert-${f.severity === 'critical' || f.severity === 'high' ? 'danger' : 'warning'}" style="margin-bottom:0.5rem;">
+        <div><strong>[${escapeHtml(f.severity.toUpperCase())} · ${escapeHtml(f.category)}]</strong> <code>${escapeHtml(f.line_reference)}</code></div>
+        <div>${escapeHtml(f.message)}</div>
+        <div style="margin-top:0.25rem; font-size:0.8rem;">Suggested Fix: <code>${escapeHtml(f.remediation)}</code></div>
+      </div>
+    `).join('');
+  }
+}
+
+async function executeSafePush() {
+  if (!stagedCandidateCli) return;
+  const pushBtn = document.getElementById('push-btn');
+  pushBtn.disabled = true;
+  pushBtn.textContent = 'Executing Backup → Pre-Check → Push → Post-Check...';
+
+  const checks = document.getElementById('check-cmds').value.split('\n').map(s => s.trim()).filter(Boolean);
+  const payload = {
+    device_id: Number(document.getElementById('deploy-device').value),
+    template_id: stagedTemplateId,
+    candidate_commands: stagedCandidateCli,
+    check_commands: checks,
+    use_revert_timer: document.getElementById('opt-revert').checked,
+    revert_minutes: 2,
+    auto_rollback_on_fail: document.getElementById('opt-autorollback').checked,
+    save_to_startup: document.getElementById('opt-writemem').checked
+  };
+
+  const res = await fetch('/api/deploy/execute', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  const data = await res.json();
+  pushBtn.disabled = false;
+  pushBtn.textContent = 'Confirm & Execute Safe Push to Cisco Device';
+
+  const rep = document.getElementById('execution-report');
+  rep.style.display = 'block';
+  if (!res.ok) {
+    document.getElementById('exec-error').style.display = 'block';
+    document.getElementById('exec-error').textContent = data.detail || 'Deployment failed.';
+    return;
+  }
+
+  document.getElementById('exec-title').textContent = `Job #${data.job_id} Execution Report`;
+  const stBadge = document.getElementById('exec-status-badge');
+  stBadge.className = `badge badge-${data.status}`;
+  stBadge.textContent = data.status.toUpperCase() + (data.saved_to_startup ? ' · SAVED TO NVRAM' : '');
+
+  const errBox = document.getElementById('exec-error');
+  if (data.error_message) {
+    errBox.style.display = 'block';
+    errBox.textContent = `Post-Check / CLI Alert: ${data.error_message}`;
+  } else {
+    errBox.style.display = 'none';
+  }
+
+  document.getElementById('exec-pre').textContent = data.pre_check_output || '—';
+  document.getElementById('exec-push').textContent = data.push_output || '—';
+  document.getElementById('exec-post').textContent = data.post_check_output || '—';
+  const rbWrap = document.getElementById('exec-rb-wrap');
+  if (data.rollback_output) {
+    rbWrap.style.display = 'block';
+    document.getElementById('exec-rb').textContent = data.rollback_output;
+  } else {
+    rbWrap.style.display = 'none';
+  }
+  rep.scrollIntoView({ behavior: 'smooth' });
+}
+
+// Populate from Gemini AI Studio if forwarded via sessionStorage
+document.addEventListener('DOMContentLoaded', () => {
+  renderTemplateForm();
+  const aiDraft = sessionStorage.getItem('ai_draft_cli');
+  if (aiDraft) {
+    sessionStorage.removeItem('ai_draft_cli');
+    document.getElementById('deploy-mode').value = 'raw';
+    onModeChange();
+    document.getElementById('raw-cli-input').value = aiDraft;
+  }
+});
+</script>
+{% endblock %}
