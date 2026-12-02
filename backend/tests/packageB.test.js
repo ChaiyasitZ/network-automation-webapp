@@ -1,8 +1,17 @@
-import { describe, test, expect } from '@jest/globals';
+import { jest, describe, test, expect, afterEach } from '@jest/globals';
 import { EventEmitter } from 'events';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import jwt from 'jsonwebtoken';
+import request from 'supertest';
+import { config as appConfig } from '../config/config.js';
+import app from '../server.js';
+import User from '../models/User.js';
+import Device from '../models/Device.js';
+import ConfigurationHistory from '../models/ConfigurationHistory.js';
+import AuditLog from '../models/AuditLog.js';
+import defaultSshService, { SSHService } from '../services/sshService.js';
 import {
   cleanBackupForRestore,
   parseConfigSections,
@@ -14,7 +23,6 @@ import {
   requestCorrelationMiddleware,
   getClientIp,
 } from '../utils/logger.js';
-import { SSHService } from '../services/sshService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -420,5 +428,131 @@ describe('Package B Supabase SQL Schema & Migration Scripts', () => {
       expect(sql).toContain('public.audit_logs');
       expect(sql).toContain('ENABLE ROW LEVEL SECURITY');
     }
+  });
+});
+
+describe('Configuration Edit & Deploy Override Sync (routes/configurations.js)', () => {
+  const userId = '11111111-1111-4111-8111-111111111111';
+  const deviceId = '22222222-2222-4222-8222-222222222222';
+  const configId = '33333333-3333-4333-8333-333333333333';
+
+  function signTestToken() {
+    return jwt.sign({ userId, email: 'netops@example.com' }, appConfig.auth.jwtSecret, {
+      expiresIn: '1h',
+    });
+  }
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test('PUT /api/configurations/:id should validate input and persist edited configuration', async () => {
+    const token = signTestToken();
+    jest.spyOn(User, 'findById').mockResolvedValue({
+      id: userId,
+      email: 'netops@example.com',
+      isActive: true,
+      role: 'user',
+    });
+    jest.spyOn(AuditLog, 'record').mockResolvedValue(null);
+
+    const invalidUuidRes = await request(app)
+      .put('/api/configurations/not-a-uuid')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ generated_config: 'hostname R1' });
+    expect(invalidUuidRes.status).toBe(400);
+
+    const emptyBodyRes = await request(app)
+      .put(`/api/configurations/${configId}`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ generated_config: '   ' });
+    expect(emptyBodyRes.status).toBe(400);
+
+    jest.spyOn(ConfigurationHistory, 'findOneByUser').mockResolvedValue({
+      id: configId,
+      user_id: userId,
+      device_id: deviceId,
+      status: 'generated',
+      generated_config: 'hostname OLD',
+    });
+    jest.spyOn(Device, 'findOneByUser').mockResolvedValue({
+      id: deviceId,
+      name: 'R1-CORE',
+      ip_address: '10.0.0.1',
+      type: 'router',
+    });
+    const updateSpy = jest.spyOn(ConfigurationHistory, 'updateById').mockResolvedValue({
+      id: configId,
+      generated_config: 'hostname R1-EDITED',
+      deployment_config: 'hostname R1-EDITED',
+      status: 'generated',
+    });
+
+    const validRes = await request(app)
+      .put(`/api/configurations/${configId}`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ generated_config: '  hostname R1-EDITED  ' });
+
+    expect(validRes.status).toBe(200);
+    expect(validRes.body.success).toBe(true);
+    expect(validRes.body.safety.allowed).toBe(true);
+    expect(updateSpy).toHaveBeenCalledWith(configId, {
+      generated_config: 'hostname R1-EDITED',
+      deployment_config: 'hostname R1-EDITED',
+    });
+  });
+
+  test('POST /api/configurations/apply with override_config should deploy and persist the edited config', async () => {
+    const token = signTestToken();
+    jest.spyOn(User, 'findById').mockResolvedValue({
+      id: userId,
+      email: 'netops@example.com',
+      isActive: true,
+      role: 'user',
+    });
+    jest.spyOn(AuditLog, 'record').mockResolvedValue(null);
+    jest.spyOn(ConfigurationHistory, 'findOneByUser').mockResolvedValue({
+      id: configId,
+      user_id: userId,
+      device_id: deviceId,
+      status: 'generated',
+      generated_config: 'hostname STALE-AI-CONFIG',
+      deployment_config: 'hostname STALE-AI-CONFIG',
+    });
+    jest.spyOn(Device, 'findOneByUser').mockResolvedValue({
+      id: deviceId,
+      name: 'R1-CORE',
+      ip_address: '10.0.0.1',
+      type: 'router',
+    });
+    const updateSpy = jest.spyOn(ConfigurationHistory, 'updateById').mockResolvedValue({
+      id: configId,
+      status: 'deployed',
+    });
+    const sshSpy = jest.spyOn(defaultSshService, 'sendConfigCommands').mockResolvedValue({
+      success: true,
+      output: 'OK',
+      sessionReused: false,
+    });
+
+    const applyRes = await request(app)
+      .post('/api/configurations/apply')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        configuration_id: configId,
+        skip_backup: true,
+        override_config: 'hostname R1-EDITED-FINAL',
+      });
+
+    expect(applyRes.status).toBe(200);
+    expect(applyRes.body.success).toBe(true);
+    expect(updateSpy).toHaveBeenCalledWith(configId, {
+      generated_config: 'hostname R1-EDITED-FINAL',
+      deployment_config: 'hostname R1-EDITED-FINAL',
+    });
+    expect(sshSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ id: deviceId }),
+      'hostname R1-EDITED-FINAL'
+    );
   });
 });

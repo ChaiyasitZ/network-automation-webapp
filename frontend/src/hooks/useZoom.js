@@ -16,9 +16,13 @@ export function useZoom() {
   });
 
   useEffect(() => {
-    // Apply zoom to root element
-    document.documentElement.style.fontSize = `${zoom}%`;
-    localStorage.setItem(ZOOM_KEY, zoom.toString());
+    const targetFontSize = `${zoom}%`;
+    if (document.documentElement.style.fontSize !== targetFontSize) {
+      document.documentElement.style.fontSize = targetFontSize;
+    }
+    if (localStorage.getItem(ZOOM_KEY) !== zoom.toString()) {
+      localStorage.setItem(ZOOM_KEY, zoom.toString());
+    }
   }, [zoom]);
 
   const zoomIn = () => {

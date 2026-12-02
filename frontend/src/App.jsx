@@ -1,5 +1,5 @@
-import { HashRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
-import { useState, useEffect, lazy, Suspense } from 'react';
+import { HashRouter as Router, Routes, Route, Navigate, Outlet } from 'react-router-dom';
+import { useState, useCallback, lazy, Suspense } from 'react';
 import { Toaster } from 'react-hot-toast';
 import axios from 'axios';
 
@@ -7,8 +7,9 @@ import axios from 'axios';
 import Sidebar from './components/Sidebar';
 import ErrorBoundary from './components/ErrorBoundary';
 import ProtectedRoute from './components/ProtectedRoute';
-import PageTransition from './components/PageTransition';
 import PageLoader from './components/PageLoader';
+import CommandPalette from './components/CommandPalette';
+import { useHealthStatusQuery } from './hooks/useApiQueries';
 
 // Context
 import { AuthProvider } from './context/AuthContext';
@@ -33,165 +34,105 @@ const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001/api'
 
 axios.defaults.baseURL = API_BASE_URL;
 
-// Layout component for authenticated pages
-function AuthenticatedLayout({ children, connectionStatus, sidebarCollapsed, onToggleSidebar }) {
+// Layout component for authenticated pages — Sidebar persists across route switches
+function AuthenticatedLayout({
+  connectionStatus,
+  sidebarCollapsed,
+  onToggleSidebar,
+  commandPaletteOpen,
+  onOpenCommandPalette,
+  onCloseCommandPalette,
+}) {
   return (
     <div className="flex min-h-screen bg-gray-50 dark:bg-gray-950 w-full transition-colors duration-300">
       <Sidebar 
         connectionStatus={connectionStatus} 
         isCollapsed={sidebarCollapsed}
         onToggleCollapse={onToggleSidebar}
+        onOpenCommandPalette={onOpenCommandPalette}
       />
       
       {/* Main content area */}
       <div className="flex-1 lg:ml-0 min-w-0">
         <main className="pt-20 lg:pt-6 pb-8 px-4 sm:px-6 lg:px-8 overflow-x-hidden">
           <div className="max-w-7xl mx-auto w-full">
-            <PageTransition>
-              {children}
-            </PageTransition>
+            <Suspense fallback={<PageLoader />}>
+              <Outlet />
+            </Suspense>
           </div>
         </main>
       </div>
+
+      <CommandPalette
+        isOpen={commandPaletteOpen}
+        onOpen={onOpenCommandPalette}
+        onClose={onCloseCommandPalette}
+        onToggleSidebar={onToggleSidebar}
+      />
     </div>
   );
 }
 
+const DEFAULT_CONNECTION_STATUS = {
+  backend: 'checking',
+  database: 'checking',
+  version: null,
+};
+
 // Main App content with routing
 function AppContent() {
-  const [connectionStatus, setConnectionStatus] = useState({
-    backend: 'checking',
-    database: 'checking',
-    version: null
-  });
+  const { data: healthStatus } = useHealthStatusQuery();
+  const connectionStatus = healthStatus ?? DEFAULT_CONNECTION_STATUS;
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
     const saved = localStorage.getItem('sidebarCollapsed');
     return saved ? JSON.parse(saved) : false;
   });
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
 
-  const handleToggleSidebar = () => {
+  const openCommandPalette = useCallback(() => setCommandPaletteOpen(true), []);
+  const closeCommandPalette = useCallback(() => setCommandPaletteOpen(false), []);
+
+  const handleToggleSidebar = useCallback(() => {
     setSidebarCollapsed(prev => {
       const newValue = !prev;
       localStorage.setItem('sidebarCollapsed', JSON.stringify(newValue));
       return newValue;
     });
-  };
-
-  useEffect(() => {
-    const checkConnectionStatus = async () => {
-      try {
-        const response = await axios.get('/health');
-        if (response.data.success) {
-          setConnectionStatus({
-            backend: 'connected',
-            database: 'connected',
-            version: response.data.version || '2.0.0'
-          });
-        } else {
-          setConnectionStatus({
-            backend: 'connected',
-            database: 'error',
-            version: response.data.version || '2.0.0'
-          });
-        }
-      } catch (error) {
-        console.error('Server health check failed:', error.message);
-        setConnectionStatus({
-          backend: 'error',
-          database: 'error',
-          version: null
-        });
-      }
-    };
-
-    checkConnectionStatus();
-    const interval = setInterval(checkConnectionStatus, 30000);
-    return () => clearInterval(interval);
   }, []);
 
   return (
     <>
-      <Suspense fallback={<PageLoader />}>
       <Routes>
         {/* Public Routes */}
         <Route path="/login" element={<Login />} />
         <Route path="/auth/callback" element={<AuthCallback />} />
         
-        {/* Protected Routes */}
-        <Route path="/" element={
-          <ProtectedRoute>
-            <Navigate to="/dashboard" replace />
-          </ProtectedRoute>
-        } />
-        <Route path="/dashboard" element={
-          <ProtectedRoute>
-            <AuthenticatedLayout 
-              connectionStatus={connectionStatus} 
-              sidebarCollapsed={sidebarCollapsed} 
-              onToggleSidebar={handleToggleSidebar}
-            >
-              <Dashboard />
-            </AuthenticatedLayout>
-          </ProtectedRoute>
-        } />
-        <Route path="/devices" element={
-          <ProtectedRoute>
-            <AuthenticatedLayout 
-              connectionStatus={connectionStatus} 
-              sidebarCollapsed={sidebarCollapsed} 
-              onToggleSidebar={handleToggleSidebar}
-            >
-              <Devices />
-            </AuthenticatedLayout>
-          </ProtectedRoute>
-        } />
-        <Route path="/configurations" element={
-          <ProtectedRoute>
-            <AuthenticatedLayout 
-              connectionStatus={connectionStatus} 
-              sidebarCollapsed={sidebarCollapsed} 
-              onToggleSidebar={handleToggleSidebar}
-            >
-              <Configurations />
-            </AuthenticatedLayout>
-          </ProtectedRoute>
-        } />
-        <Route path="/configuration-history" element={
-          <ProtectedRoute>
-            <AuthenticatedLayout 
-              connectionStatus={connectionStatus} 
-              sidebarCollapsed={sidebarCollapsed} 
-              onToggleSidebar={handleToggleSidebar}
-            >
-              <ConfigurationHistory />
-            </AuthenticatedLayout>
-          </ProtectedRoute>
-        } />
-        <Route path="/backups" element={
-          <ProtectedRoute>
-            <AuthenticatedLayout 
-              connectionStatus={connectionStatus} 
-              sidebarCollapsed={sidebarCollapsed} 
-              onToggleSidebar={handleToggleSidebar}
-            >
-              <BackupManagement />
-            </AuthenticatedLayout>
-          </ProtectedRoute>
-        } />
-        <Route path="/audit-logs" element={
-          <ProtectedRoute>
-            <AuthenticatedLayout 
-              connectionStatus={connectionStatus} 
-              sidebarCollapsed={sidebarCollapsed} 
-              onToggleSidebar={handleToggleSidebar}
-            >
-              <AuditLogs />
-            </AuthenticatedLayout>
-          </ProtectedRoute>
-        } />
-        <Route path="*" element={<NotFound />} />
+        {/* Protected Routes sharing persistent AuthenticatedLayout */}
+        <Route
+          element={
+            <ProtectedRoute>
+              <AuthenticatedLayout
+                connectionStatus={connectionStatus}
+                sidebarCollapsed={sidebarCollapsed}
+                onToggleSidebar={handleToggleSidebar}
+                commandPaletteOpen={commandPaletteOpen}
+                onOpenCommandPalette={openCommandPalette}
+                onCloseCommandPalette={closeCommandPalette}
+              />
+            </ProtectedRoute>
+          }
+        >
+          <Route path="/" element={<Navigate to="/dashboard" replace />} />
+          <Route path="/dashboard" element={<Dashboard />} />
+          <Route path="/devices" element={<Devices />} />
+          <Route path="/configurations" element={<Configurations />} />
+          <Route path="/configuration-history" element={<ConfigurationHistory />} />
+          <Route path="/backups" element={<BackupManagement />} />
+          <Route path="/audit-logs" element={<AuditLogs />} />
+        </Route>
+
+        <Route path="*" element={<Suspense fallback={<PageLoader />}><NotFound /></Suspense>} />
       </Routes>
-      </Suspense>
       
       {/* Toast Notifications */}
       <Toaster

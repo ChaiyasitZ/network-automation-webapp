@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { Dialog, DialogBackdrop, DialogPanel } from '@headlessui/react';
 import { 
   XIcon, 
   CheckCircleIcon, 
@@ -24,11 +24,12 @@ const STEPS = [
 function ConfigProgressModal({ 
   isOpen, 
   onClose, 
+  onCancel = null,
   isGenerating,
   error = null,
   generatedConfig = null
 }) {
-  const [currentStep, setCurrentStep] = useState(0);
+  const currentStepRef = useRef(0);
   const [stepStatuses, setStepStatuses] = useState({});
   // Tracks every scheduled step-animation timeout so it can be fully
   // cancelled the instant real generation finishes, instead of only the
@@ -47,14 +48,14 @@ function ConfigProgressModal({
   useEffect(() => {
     if (!isOpen) {
       clearScheduledTimeouts();
-      setCurrentStep(0);
+      currentStepRef.current = 0;
       setStepStatuses({});
       return;
     }
 
     if (isGenerating) {
       // Reset on start
-      setCurrentStep(0);
+      currentStepRef.current = 0;
       setStepStatuses({ analyzing: 'in-progress' });
 
       // Progress through steps with realistic timing (capped by real completion)
@@ -71,7 +72,7 @@ function ConfigProgressModal({
             [currentStepId]: 'complete',
             [nextStepId]: 'in-progress'
           }));
-          setCurrentStep(stepIndex + 1);
+          currentStepRef.current = stepIndex + 1;
           stepIndex++;
 
           if (stepIndex < STEPS.length - 1) {
@@ -92,13 +93,13 @@ function ConfigProgressModal({
   useEffect(() => {
     if (!isGenerating && isOpen) {
       if (error) {
-        // Mark current step as failed
+        const failedStepIdx = currentStepRef.current;
         setStepStatuses(prev => {
           const newStatuses = { ...prev };
           STEPS.forEach((step, idx) => {
-            if (idx < currentStep) {
+            if (idx < failedStepIdx) {
               newStatuses[step.id] = 'complete';
-            } else if (idx === currentStep) {
+            } else if (idx === failedStepIdx) {
               newStatuses[step.id] = 'failed';
             }
           });
@@ -109,10 +110,10 @@ function ConfigProgressModal({
         setStepStatuses(
           STEPS.reduce((acc, step) => ({ ...acc, [step.id]: 'complete' }), {})
         );
-        setCurrentStep(STEPS.length - 1);
+        currentStepRef.current = STEPS.length - 1;
       }
     }
-  }, [isGenerating, error, generatedConfig, isOpen, currentStep]);
+  }, [isGenerating, error, generatedConfig, isOpen]);
 
   const getStepIcon = (step, status) => {
     const IconComponent = step.icon;
@@ -148,17 +149,22 @@ function ConfigProgressModal({
   const isComplete = !isGenerating && generatedConfig && !error;
   const hasFailed = !isGenerating && error;
 
-  return createPortal(
-    <div className="fixed inset-0 z-50 overflow-y-auto">
+  return (
+    <Dialog
+      open={isOpen}
+      onClose={() => {
+        if (isComplete || hasFailed) {
+          onClose();
+        }
+      }}
+      className="relative z-50"
+    >
       {/* Backdrop */}
-      <div 
-        className="fixed inset-0 bg-black/50 backdrop-blur-sm transition-opacity"
-        onClick={isComplete || hasFailed ? onClose : undefined}
-      />
+      <DialogBackdrop className="fixed inset-0 bg-black/50 backdrop-blur-sm transition-opacity" />
       
       {/* Modal Container */}
-      <div className="fixed inset-0 flex items-center justify-center p-4 pointer-events-none">
-        <div className="bg-white dark:bg-gray-800 rounded-2xl text-left overflow-hidden shadow-xl transform transition-all max-w-lg w-full pointer-events-auto animate-fade-in">
+      <div className="fixed inset-0 overflow-y-auto flex items-center justify-center p-4">
+        <DialogPanel className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-2xl text-left overflow-hidden shadow-xl transform transition-all max-w-lg w-full animate-fade-in">
           {/* Header */}
           <div className="px-6 py-4 border-b border-gray-100 dark:border-gray-700">
             <div className="flex items-center justify-between">
@@ -290,25 +296,35 @@ function ConfigProgressModal({
           </div>
 
           {/* Footer */}
-          <div className="px-6 py-4 bg-gray-50 dark:bg-gray-900 border-t border-gray-100 dark:border-gray-700 flex justify-end">
+          <div className="px-6 py-4 bg-gray-50 dark:bg-gray-900 border-t border-gray-100 dark:border-gray-700 flex items-center justify-between gap-3">
             {(isComplete || hasFailed) ? (
               <button
                 onClick={onClose}
-                className="btn btn-primary btn-md"
+                className="btn btn-primary btn-md ml-auto"
               >
                 {isComplete ? 'View Configuration' : 'Close'}
               </button>
             ) : (
-              <p className="text-sm text-gray-500 dark:text-gray-400 flex items-center gap-2">
-                <Loader2 className="h-4 w-4 animate-spin" />
-                Generating... Please don&apos;t close this window
-              </p>
+              <>
+                <p className="text-sm text-gray-500 dark:text-gray-400 flex items-center gap-2">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Generating... Please don&apos;t close this window
+                </p>
+                {onCancel && (
+                  <button
+                    type="button"
+                    onClick={onCancel}
+                    className="btn btn-secondary btn-sm"
+                  >
+                    Cancel
+                  </button>
+                )}
+              </>
             )}
           </div>
-        </div>
+        </DialogPanel>
       </div>
-    </div>,
-    document.body
+    </Dialog>
   );
 }
 

@@ -3,21 +3,26 @@
  */
 import { render } from '@testing-library/react';
 import { BrowserRouter } from 'react-router-dom';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { ThemeProvider } from '../context/ThemeContext';
 import { AuthProvider } from '../context/AuthContext';
+import { createTestQueryClient } from '../lib/queryClient';
 
 /**
  * Custom render function that wraps components with necessary providers
  */
 export function renderWithRouter(ui, { route = '/' } = {}) {
   window.history.pushState({}, 'Test page', route);
+  const testQueryClient = createTestQueryClient();
   
   const Wrapper = ({ children }) => (
-    <AuthProvider>
-      <ThemeProvider>
-        <BrowserRouter>{children}</BrowserRouter>
-      </ThemeProvider>
-    </AuthProvider>
+    <QueryClientProvider client={testQueryClient}>
+      <AuthProvider>
+        <ThemeProvider>
+          <BrowserRouter>{children}</BrowserRouter>
+        </ThemeProvider>
+      </AuthProvider>
+    </QueryClientProvider>
   );
   
   return {

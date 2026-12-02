@@ -1,37 +1,37 @@
 # Network Automation Webapp (Local + Supabase + Google Gemini AI)
 
-Web application สำหรับจัดการอุปกรณ์เครือข่าย Cisco (Router, Switch, Nexus) แบบ **รันบนเครื่อง Local** โดยเชื่อมต่ออุปกรณ์ผ่าน **SSH โดยตรง**, จัดเก็บข้อมูลบน **Supabase (PostgreSQL)** และใช้ **Google Gemini API (Free Tier)** ผ่าน `@google/genai` SDK ในการสร้างและอธิบาย Configuration
+A local-first web application for automating and managing Cisco network devices (Routers, L2/L3 Switches, and Nexus) over **direct SSH**, backed by **Supabase (PostgreSQL)** for state and audit persistence, and powered by **Google Gemini AI** (`@google/genai`) for CLI configuration generation and explanation.
 
-## โครงสร้างโปรเจค
+## Project Structure
 
-- `backend/` — Express API, Supabase (`@supabase/supabase-js`), Google OAuth + JWT (รองรับทั้ง App JWT และ Supabase JWKS), Direct SSH (`ssh2`), Gemini AI (`@google/genai`)
-- `frontend/` — React 19 + Vite + Tailwind CSS
+- `backend/` — Express REST API, Supabase (`@supabase/supabase-js`), Google OAuth + JWT/JWKS authentication, encrypted device credentials, direct SSH automation (`ssh2`), safety policy & diff engine, and Gemini AI (`@google/genai`).
+- `frontend/` — React 19, Vite 6, Tailwind CSS, TanStack Query & Virtual, Headless UI, self-hosted offline fonts (`@fontsource/*`), and Pro Network Ops UI components.
 
-## ความต้องการของระบบ (Prerequisites)
+## Prerequisites
 
 1. **Node.js** v18+
-2. **Supabase Project** (ใช้ฟรีบน Cloud — ต้องรัน `backend/supabase/schema.sql` หนึ่งครั้ง)
-3. **Google OAuth Credentials** (ตั้งค่า JavaScript Origin เป็น `http://localhost:5173` และ Redirect URI เป็น `http://localhost:3001/api/auth/google/callback`)
-4. **Google Gemini API Key (Free Tier)** — ขอรับฟรีได้ที่ [Google AI Studio](https://aistudio.google.com/apikey)
+2. **Supabase Project** (cloud PostgreSQL — requires running `backend/supabase/schema.sql` once)
+3. **Google OAuth Credentials** (Authorized JavaScript origin: `http://localhost:5173`, Authorized redirect URI: `http://localhost:3001/api/auth/google/callback`)
+4. **Google Gemini API Key** — free tier available from [Google AI Studio](https://aistudio.google.com/apikey)
 
-## การติดตั้งและตั้งค่า
+## Installation & Setup
 
-### 1. ติดตั้ง Dependencies ทั้งหมด
+### 1. Install All Dependencies
 
 ```bash
 npm run install:all
 ```
 
-### 2. สร้างตารางใน Supabase (ทำครั้งแรกครั้งเดียว)
+### 2. Initialize Supabase Schema (First-Time Setup)
 
-1. เปิด **Supabase Dashboard** ของโปรเจคคุณ -> ไปที่เมนู **SQL Editor**
-2. คัดลอกคำสั่ง SQL ทั้งหมดจากไฟล์ [`backend/supabase/schema.sql`](backend/supabase/schema.sql) ไปวางแล้วกด **Run**
-   - ระบบจะสร้างตาราง `users`, `devices`, `configuration_backups`, `configuration_histories`, `audit_logs`, index และเปิด RLS ให้อัตโนมัติ
-   - หากเคยรัน `schema.sql` รุ่นก่อนหน้าไปแล้ว ให้รันเฉพาะไฟล์อัปเดต [`backend/supabase/migration_package_b.sql`](backend/supabase/migration_package_b.sql) เพิ่มเติมครั้งเดียวเพื่อเพิ่มคอลัมน์ `pre_change_backup_id`, `rollback_checkpoint`, รองรับ `backup_type = 'pre_change'` และสร้างตาราง `audit_logs`
+1. Open your **Supabase Dashboard** and navigate to **SQL Editor**.
+2. Copy the SQL from [`backend/supabase/schema.sql`](backend/supabase/schema.sql) and click **Run**.
+   - Creates the `users`, `devices`, `configuration_backups`, `configuration_histories`, and `audit_logs` tables, indexes, and Row Level Security (RLS) policies.
+   - If you already ran an earlier version of `schema.sql`, run [`backend/supabase/migration_package_b.sql`](backend/supabase/migration_package_b.sql) once to add `pre_change_backup_id`, `rollback_checkpoint`, `backup_type = 'pre_change'`, and the `audit_logs` table.
 
-### 3. ตั้งค่า Environment Variables
+### 3. Configure Environment Variables
 
-คัดลอก `backend/.env.example` ไปเป็น `backend/.env` และ `frontend/.env.example` ไปเป็น `frontend/.env` แล้วกรอกค่า:
+Copy `backend/.env.example` to `backend/.env` and `frontend/.env.example` to `frontend/.env`, then fill in your credentials:
 
 ```env
 # backend/.env
@@ -47,46 +47,57 @@ FRONTEND_URL=http://localhost:5173
 GOOGLE_CLIENT_ID=your_google_client_id
 GOOGLE_CLIENT_SECRET=your_google_client_secret
 GOOGLE_CALLBACK_URL=http://localhost:3001/api/auth/google/callback
-JWT_SECRET=change-me
-SESSION_SECRET=change-me
+JWT_SECRET=your-super-secret-jwt-key-change-in-production
+SESSION_SECRET=your-session-secret-change-in-production
 
 GEMINI_API_KEY=your_gemini_api_key_here
 GEMINI_MODEL=gemini-4-hydrogen
 GEMINI_FALLBACK_MODEL=gemini-3.5-flash-lite
 GEMINI_THINKING_LEVEL=low
+
+DEVICE_ENCRYPTION_KEY=your_64_char_hex_encryption_key
 ```
 
-> ระบบจะใช้ `GEMINI_MODEL` (`gemini-4-hydrogen`) เป็นหลัก และสลับไปใช้ `GEMINI_FALLBACK_MODEL` (`gemini-3.5-flash-lite`) ให้อัตโนมัติเมื่อโมเดลหลักมีโหลดสูงชั่วคราว (503)
+> The backend prioritizes `GEMINI_MODEL` (`gemini-4-hydrogen`) and automatically falls back to `GEMINI_FALLBACK_MODEL` (`gemini-3.5-flash-lite`) on temporary upstream overload (`503`).
 
-### 4. เริ่มรัน Webapp (Backend + Frontend พร้อมกัน)
+```env
+# frontend/.env
+# VITE_API_URL=http://localhost:3001/api
+
+VITE_SUPABASE_URL=https://your-project-ref.supabase.co
+VITE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_your_publishable_key
+```
+
+### 4. Start the Application (Backend + Frontend)
 
 ```bash
 npm start
 ```
 
-- Frontend: `http://localhost:5173`
-- Backend API: `http://localhost:3001`
-- Health Check: `http://localhost:3001/api/health`
+- **Frontend**: `http://localhost:5173`
+- **Backend API**: `http://localhost:3001`
+- **Health Check**: `http://localhost:3001/api/health`
 
-## คำสั่งทดสอบและตรวจสอบ
+## Testing & Verification Commands
 
 ```bash
-# รัน Test ทั้งหมด (Backend Jest + Frontend Vitest)
+# Run all tests (Backend Jest + Frontend Vitest)
 npm test
 
-# รันเฉพาะ Backend / Frontend
+# Run Backend or Frontend suites individually
 npm run test:backend
 npm run test:frontend
 
-# ตรวจสอบ ESLint และ Build ของ Frontend
+# Run Frontend ESLint check and production Vite build
 npm run lint
 npm run build
 ```
 
-## ฟีเจอร์หลัก
+## Key Features
 
-- **Device Management**: เพิ่ม/แก้ไข/ลบอุปกรณ์ Cisco และจัดการ Persistent SSH Session (เข้ารหัส credential แบบ AES-256-GCM และตรวจ Safety Policy ก่อน Deploy)
-- **Gemini Configuration Generator + Dry-Run / Diff Preview**: สร้าง Cisco CLI Config (รองรับ Multi-device และ Prompt ภาษาไทย/อังกฤษ), ตรวจ Safety Policy, ตรวจชื่อ Interface กับอุปกรณ์จริง และพรีวิว Config Diff ก่อน Deploy
-- **Pre-Change Auto-Backup & Safe Rollback**: สร้าง Pre-Change Snapshot อัตโนมัติก่อน Deploy และรองรับ Rollback แบบ 3 ระดับ (`configure replace` / NX-OS checkpoint -> Pre-Change Snapshot -> Snippet fallback)
-- **Backup & Restore**: สำรอง Running/Startup Config, ตัด metadata header ออกก่อน Restore, เปรียบเทียบ/ดูตัวอย่าง และ Restore กลับไปยังอุปกรณ์ผ่าน SSH
-- **Audit Logs (`/audit-logs`)**: บันทึกเหตุการณ์สำคัญทั้งหมด (Auth, Device, Generate, Dry-Run, Deploy, Rollback, Backup/Restore) พร้อม Request Correlation ID และ Mask ข้อมูลลับอัตโนมัติ
+- **Device Management (`/devices`)**: Add, edit, delete, and search Cisco routers, L2/L3 switches, and Nexus devices with AES-256-GCM encrypted SSH credentials and persistent SSH session controls.
+- **Gemini Configuration Generator (`/configurations`)**: Generate Cisco CLI configurations from English or Thai prompts across single or multiple devices, edit outputs with DB synchronization (`Edit -> Dry-Run -> Deploy`), run safety policy checks, validate real device interfaces, and preview Unified or Side-by-Side (`Split`) diffs before deploying.
+- **Pre-Change Auto-Backup & Safe Rollback**: Automatically creates pre-change snapshots prior to deployments and supports 3-tier rollback (`configure replace` / NX-OS checkpoint -> Pre-Change Snapshot -> snippet fallback).
+- **Backup & Restore + Side-by-Side Compare (`/backups`)**: Capture running/startup configs, strip show-command metadata headers before restore, inspect large configs with a virtualized Cisco syntax-highlighted viewer, download snippets, and compare any two backups side-by-side.
+- **Configuration History & Audit Logs (`/configuration-history`, `/audit-logs`)**: Track generated/deployed history and query a sortable, expandable audit log table with request correlation IDs and automatic secret masking.
+- **Pro Network Ops UX**: Global `Ctrl+K` / `Cmd+K` Command Palette for rapid page jumps and device search, per-line copy actions, dark/light theme persistence without FOUC, reduced-motion support, and bundled self-hosted fonts for air-gapped lab environments.

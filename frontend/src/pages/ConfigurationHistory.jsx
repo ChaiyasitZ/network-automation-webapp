@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
-import { createPortal } from 'react-dom';
+import { Dialog, DialogBackdrop, DialogPanel, DialogTitle } from '@headlessui/react';
 import axios from 'axios';
 import toast from 'react-hot-toast';
 import { 
@@ -17,20 +17,20 @@ import {
 } from 'lucide-react';
 import PageLoader from '../components/PageLoader';
 import Pagination from '../components/Pagination';
-import ZoomControls from '../components/ZoomControls';
 import ConfirmationModal from '../components/ConfirmationModal';
+import VirtualizedCodeViewer from '../components/VirtualizedCodeViewer';
+import { PageHeader, StatusBadge } from '../components/ui';
 import { useResponsive } from '../hooks/useResponsive';
 import { useConfirmation } from '../hooks/useConfirmation';
+
+import { useConfigurationHistoryQuery, useInvalidateNetworkQueries } from '../hooks/useApiQueries';
 
 function ConfigurationHistory() {
   const { getItemsPerPage } = useResponsive();
   const { confirmationState, showConfirmation } = useConfirmation();
   const defaultItemsPerPage = getItemsPerPage('list');
-  
-  const [, setConfigurations] = useState([]);
-  const [groupedConfigurations, setGroupedConfigurations] = useState([]);
-  const [loading, setLoading] = useState(false);
-  const [initialLoad, setInitialLoad] = useState(true);
+  const { invalidateConfigurations, invalidateAuditLogs } = useInvalidateNetworkQueries();
+
   const [clearingAll, setClearingAll] = useState(false);
   const [filter, setFilter] = useState('all');
   const [currentPage, setCurrentPage] = useState(1);
@@ -41,40 +41,15 @@ function ConfigurationHistory() {
   const [rollbackTarget, setRollbackTarget] = useState(null);
   const [rollbackReason, setRollbackReason] = useState('');
   const [isRollingBack, setIsRollingBack] = useState(false);
-  const fetchConfigurations = useCallback(async () => {
-    try {
-      const url = filter === 'all' ? '/configurations/history' : `/configurations/history?status=${filter}`;
-      const response = await axios.get(url);
-      const configs = response.data.configurations || [];
-      setConfigurations(configs);
-      // Sort by created_at (newest first)
-      const sortedConfigs = configs.sort((a, b) => b.created_at - a.created_at);
-      setGroupedConfigurations(sortedConfigs);
-    } catch (error) {
-      console.error('Error fetching configurations:', error);
-    } finally {
-      setLoading(false);
-      setInitialLoad(false);
-    }
-  }, [filter]);
 
-  useEffect(() => {
-    fetchConfigurations();
-  }, [fetchConfigurations]);
+  const historyQuery = useConfigurationHistoryQuery({ filter });
+  const loading = historyQuery.isFetching;
+  const initialLoad = historyQuery.isLoading;
 
-  // Manage modal body class
-  useEffect(() => {
-    if (showModal || showRollbackModal) {
-      document.body.classList.add('modal-open');
-    } else {
-      document.body.classList.remove('modal-open');
-    }
-    
-    // Cleanup on unmount
-    return () => {
-      document.body.classList.remove('modal-open');
-    };
-  }, [showModal, showRollbackModal]);
+  const groupedConfigurations = useMemo(() => {
+    const configs = historyQuery.data?.configurations || [];
+    return [...configs].sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
+  }, [historyQuery.data]);
 
   // Reset page when filter changes
   useEffect(() => {
@@ -108,7 +83,8 @@ function ConfigurationHistory() {
       await axios.delete(`/configurations/${configId}`);
       console.log('✅ Configuration deleted successfully');
       toast.success('Configuration deleted successfully!');
-      fetchConfigurations();
+      invalidateConfigurations();
+      invalidateAuditLogs();
       if (selectedConfig?.id === configId) {
         setSelectedConfig(null);
       }
@@ -150,7 +126,8 @@ function ConfigurationHistory() {
         
         console.log(`✅ Successfully deleted ${configurationsToDelete.length} configurations!`);
         toast.success(`Successfully deleted ${configurationsToDelete.length} configurations!`, { id: toastId });
-        fetchConfigurations();
+        invalidateConfigurations();
+        invalidateAuditLogs();
         
         // Clear selection if it was deleted
         if (selectedConfig && configurationsToDelete.some(c => c.id === selectedConfig.id)) {
@@ -182,7 +159,8 @@ function ConfigurationHistory() {
         setShowRollbackModal(false);
         setRollbackTarget(null);
         setRollbackReason('');
-        fetchConfigurations();
+        invalidateConfigurations();
+        invalidateAuditLogs();
       } else {
         toast.error(response.data.message || 'Rollback failed', { id: toastId });
       }
@@ -192,16 +170,6 @@ function ConfigurationHistory() {
     } finally {
       setIsRollingBack(false);
     }
-  };
-
-  const getStatusBadge = (status) => {
-    const styles = {
-      generated: 'badge-info',
-      deployed: 'badge-success',
-      failed: 'badge-danger',
-      rolled_back: 'badge-warning'
-    };
-    return styles[status] || 'badge-info';
   };
 
   const getStatusIcon = (status) => {
@@ -232,61 +200,55 @@ function ConfigurationHistory() {
     }
   };
 
-  if (loading && initialLoad) {
+  if (initialLoad) {
     return <PageLoader message="Loading history..." />;
   }
 
   return (
     <div className="space-y-4">
       {/* Header */}
-      <div className="flex justify-between items-center">
-        <div>
-          <h1 className="text-2xl font-bold text-gray-900 dark:text-white flex items-center gap-2">
-            <div className="p-1.5 bg-cyan-100 dark:bg-cyan-900/50 rounded-lg">
-              <HistoryIcon className="h-6 w-6 text-cyan-600 dark:text-cyan-400" />
-            </div>
-            Configuration History
-          </h1>
-          <p className="mt-1 text-sm text-gray-600 dark:text-gray-400">
-            View and manage configuration generation history
-          </p>
-        </div>
-        <div className="flex items-center space-x-3">
-          {/* Clear All Config Button - Always visible */}
-          <button
-            onClick={handleClearAll}
-            disabled={clearingAll || groupedConfigurations.length === 0}
-            className="btn btn-danger btn-md"
-            title={groupedConfigurations.length === 0 
-              ? 'No configurations to clear' 
-              : `Clear ${filter === 'all' ? 'all configurations' : `all ${filter} configurations`}`
-            }
-          >
-            {clearingAll ? (
-              <>
-                <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white mr-2"></div>
-                Clearing...
-              </>
-            ) : (
-              <>
-                <Trash2Icon className="h-4 w-4 mr-2" />
-                Clear All ({groupedConfigurations.length})
-              </>
-            )}
-          </button>
-          
-          <ZoomControls />
-          
-          <button
-            onClick={fetchConfigurations}
-            disabled={loading}
-            className="btn btn-secondary btn-md"
-          >
-            <RefreshCwIcon className={`h-4 w-4 mr-2 ${loading ? 'animate-spin' : ''}`} />
-            {loading ? 'Refreshing...' : 'Refresh'}
-          </button>
-        </div>
-      </div>
+      <PageHeader
+        title="Configuration History"
+        subtitle="View, manage, and rollback your generated and deployed configurations"
+        icon={HistoryIcon}
+        iconColor="blue"
+        actions={
+          <>
+            <button
+              type="button"
+              onClick={handleClearAll}
+              disabled={clearingAll || groupedConfigurations.length === 0}
+              className="btn btn-danger btn-md"
+              title={
+                groupedConfigurations.length === 0
+                  ? 'No configurations to clear'
+                  : `Clear ${filter === 'all' ? 'all configurations' : `all ${filter} configurations`}`
+              }
+            >
+              {clearingAll ? (
+                <>
+                  <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white mr-2"></div>
+                  Clearing...
+                </>
+              ) : (
+                <>
+                  <Trash2Icon className="h-4 w-4 mr-2" />
+                  Clear All ({groupedConfigurations.length})
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => historyQuery.refetch()}
+              disabled={loading}
+              className="btn btn-secondary btn-md"
+            >
+              <RefreshCwIcon className={`h-4 w-4 mr-2 ${loading ? 'animate-spin' : ''}`} />
+              {loading ? 'Refreshing...' : 'Refresh'}
+            </button>
+          </>
+        }
+      />
 
       {/* Filter Controls */}
       <div className="card p-4">
@@ -372,7 +334,7 @@ function ConfigurationHistory() {
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
-                    <span className={`badge ${getStatusBadge(item.status)}`}>{item.status}</span>
+                    <StatusBadge status={item.status} size="sm" dot />
                   </div>
                 </div>
                 
@@ -426,233 +388,229 @@ function ConfigurationHistory() {
       )}
 
       {/* Configuration Details Modal */}
-      {showModal && selectedConfig && createPortal(
-        <div className="fixed inset-0 z-50 overflow-y-auto">
-          {/* Backdrop */}
-          <div 
-            className="fixed inset-0 bg-black/50 backdrop-blur-sm transition-opacity"
-            onClick={() => setShowModal(false)}
-          ></div>
-          
-          {/* Modal Container */}
-          <div className="fixed inset-0 flex items-center justify-center p-4 pointer-events-none">
-            <div className="bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-4xl w-full max-h-[90vh] overflow-y-auto modal-scrollbar pointer-events-auto animate-fade-in">
-            <div className="px-6 py-4 border-b border-gray-200 dark:border-gray-700">
-              <div className="flex items-center justify-between">
-                <h3 className="text-lg font-medium text-gray-900 dark:text-white">
-                  Configuration Details
-                </h3>
-                <button
-                  onClick={() => setShowModal(false)}
-                  className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
-                >
-                  <svg className="h-6 w-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
-                  </svg>
-                </button>
-              </div>
-            </div>
-            
-            <div className="px-6 py-4 space-y-6">
-              {/* Configuration Info */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <h4 className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Device Information</h4>
-                  <div className="bg-gray-50 dark:bg-gray-700 p-3 rounded-lg space-y-1">
-                    <p className="text-sm dark:text-gray-300"><strong>Name:</strong> {selectedConfig.device_name}</p>
-                    <p className="text-sm dark:text-gray-300"><strong>Type:</strong> {selectedConfig.device_type}</p>
-                    <p className="text-sm dark:text-gray-300"><strong>IP:</strong> {selectedConfig.ip_address}</p>
-                  </div>
-                </div>
-                
-                <div>
-                  <h4 className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Configuration Status</h4>
-                  <div className="bg-gray-50 dark:bg-gray-700 p-3 rounded-lg space-y-1">
-                    <div className="flex items-center">
-                      <span className="text-sm dark:text-gray-300 mr-2"><strong>Status:</strong></span>
-                      <span className={`badge ${getStatusBadge(selectedConfig.status)}`}>
-                        {selectedConfig.status}
-                      </span>
-                    </div>
-                    <p className="text-sm dark:text-gray-300"><strong>Created:</strong> {formatDate(selectedConfig.created_at)}</p>
-                    {selectedConfig.deployed_at && (
-                      <p className="text-sm dark:text-gray-300"><strong>Deployed:</strong> {formatDate(selectedConfig.deployed_at)}</p>
-                    )}
-                    {selectedConfig.deployment_time && (
-                      <p className="text-sm text-green-600 dark:text-green-400 font-medium">
-                        <strong>⚡ Deployment Time:</strong> {(selectedConfig.deployment_time / 1000).toFixed(2)}s 
-                        <span className="text-gray-500 dark:text-gray-400 ml-2">({selectedConfig.deployment_time}ms)</span>
-                      </p>
-                    )}
-                  </div>
-                </div>
-              </div>
-              
-              {/* Original Prompt */}
-              <div>
-                <h4 className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Original Prompt</h4>
-                <div className="bg-gray-50 dark:bg-gray-700 p-4 rounded-lg">
-                  <p className="text-sm text-gray-800 dark:text-gray-200">{selectedConfig.prompt}</p>
-                </div>
-              </div>
-              
-              {/* Generated Configuration */}
-              <div>
-                <h4 className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Generated Configuration</h4>
-                <div className="bg-gray-900 rounded-lg p-4 overflow-x-auto">
-                  <pre className="text-sm text-green-400 font-mono whitespace-pre-wrap">
-                    {selectedConfig.generated_config}
-                  </pre>
-                </div>
-              </div>
-              
-              {/* AI Explanation */}
-              {selectedConfig.explanation && selectedConfig.explanation.success && (
-                <div>
-                  <h4 className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">AI Explanation</h4>
-                  <div className="bg-blue-50 dark:bg-blue-900/30 p-4 rounded-lg">
-                    <p className="text-sm text-blue-800 dark:text-blue-300 whitespace-pre-wrap">
-                      {selectedConfig.explanation.explanation}
-                    </p>
-                  </div>
-                </div>
-              )}
-              
-              {/* Deployed Configuration (if different) */}
-              {selectedConfig.deployed_config && selectedConfig.deployed_config !== selectedConfig.generated_config && (
-                <div>
-                  <h4 className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Deployed Configuration</h4>
-                  <div className="bg-gray-900 rounded-lg p-4 overflow-x-auto">
-                    <pre className="text-sm text-green-400 font-mono whitespace-pre-wrap">
-                      {selectedConfig.deployed_config}
-                    </pre>
-                  </div>
-                </div>
-              )}
-              
-              {/* Error Message */}
-              {selectedConfig.error_message && (
-                <div>
-                  <h4 className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Error Details</h4>
-                  <div className="bg-red-50 dark:bg-red-900/30 p-4 rounded-lg border border-red-200 dark:border-red-700">
-                    <p className="text-sm text-red-600 dark:text-red-400">{selectedConfig.error_message}</p>
-                  </div>
-                </div>
-              )}
-            </div>
-            
-            <div className="px-6 py-4 bg-gray-50 dark:bg-gray-900 flex justify-end">
-              <button
-                onClick={() => setShowModal(false)}
-                className="btn btn-secondary btn-md"
-              >
-                Close
-              </button>
-            </div>
-            </div>
-          </div>
-        </div>,
-        document.body
-      )}
-
-      {/* Rollback Confirmation Modal */}
-      {showRollbackModal && rollbackTarget && createPortal(
-        <div className="fixed inset-0 z-50 overflow-y-auto">
-          {/* Backdrop */}
-          <div 
-            className="fixed inset-0 bg-black/50 backdrop-blur-sm transition-opacity"
-            onClick={() => !isRollingBack && setShowRollbackModal(false)}
-          ></div>
-          
-          {/* Modal Container */}
-          <div className="fixed inset-0 flex items-center justify-center p-4 pointer-events-none">
-            <div className="bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-md w-full pointer-events-auto animate-fade-in">
-              <div className="px-6 py-4 border-b border-gray-200 dark:border-gray-700">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-lg font-medium text-gray-900 dark:text-white flex items-center gap-2">
-                    <RotateCcwIcon className="h-5 w-5 text-yellow-500" />
-                    Rollback Configuration
-                  </h3>
+      <Dialog
+        open={showModal && Boolean(selectedConfig)}
+        onClose={() => setShowModal(false)}
+        className="relative z-50"
+      >
+        <DialogBackdrop className="fixed inset-0 bg-black/50 backdrop-blur-sm" />
+        <div className="fixed inset-0 flex items-center justify-center p-4 overflow-y-auto modal-scrollbar">
+          <DialogPanel className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl shadow-xl max-w-4xl w-full max-h-[90vh] overflow-y-auto modal-scrollbar animate-fade-in">
+            {selectedConfig && (
+              <>
+                <div className="px-6 py-4 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between">
+                  <DialogTitle as="h3" className="text-lg font-medium text-gray-900 dark:text-white">
+                    Configuration Details
+                  </DialogTitle>
                   <button
-                    onClick={() => !isRollingBack && setShowRollbackModal(false)}
-                    disabled={isRollingBack}
-                    className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 disabled:opacity-50"
+                    type="button"
+                    onClick={() => setShowModal(false)}
+                    aria-label="Close details modal"
+                    className="rounded-md text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 focus:outline-none focus:ring-2 focus:ring-blue-500"
                   >
-                    <svg className="h-6 w-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
-                    </svg>
+                    <XCircleIcon className="h-6 w-6" />
                   </button>
                 </div>
-              </div>
-              
-              <div className="px-6 py-4 space-y-4">
-                <div className="bg-yellow-50 dark:bg-yellow-900/30 p-4 rounded-lg border border-yellow-200 dark:border-yellow-700">
-                  <p className="text-sm text-yellow-800 dark:text-yellow-300">
-                    <strong>Warning:</strong> This will deploy the selected configuration to the device, 
-                    replacing the current active configuration.
-                  </p>
-                </div>
-                
-                <div className="bg-gray-50 dark:bg-gray-700 p-3 rounded-lg space-y-2">
-                  <p className="text-sm dark:text-gray-300">
-                    <strong>Device:</strong> {rollbackTarget.device_name}
-                  </p>
-                  <p className="text-sm dark:text-gray-300">
-                    <strong>Configuration:</strong> {rollbackTarget.prompt?.substring(0, 100)}
-                    {rollbackTarget.prompt?.length > 100 ? '...' : ''}
-                  </p>
-                  <p className="text-sm dark:text-gray-300">
-                    <strong>Originally Deployed:</strong> {formatDate(rollbackTarget.deployed_at)}
-                  </p>
-                </div>
-                
-                <div>
-                  <label htmlFor="rollbackReason" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                    Reason for Rollback (Optional)
-                  </label>
-                  <textarea
-                    id="rollbackReason"
-                    value={rollbackReason}
-                    onChange={(e) => setRollbackReason(e.target.value)}
-                    placeholder="e.g., Configuration caused network issues"
-                    className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-yellow-500 focus:border-yellow-500"
-                    rows={3}
-                    disabled={isRollingBack}
-                  />
-                </div>
-              </div>
-              
-              <div className="px-6 py-4 bg-gray-50 dark:bg-gray-900 flex justify-end space-x-3">
-                <button
-                  onClick={() => setShowRollbackModal(false)}
-                  disabled={isRollingBack}
-                  className="btn btn-secondary btn-md"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={handleRollback}
-                  disabled={isRollingBack}
-                  className="btn btn-warning btn-md"
-                >
-                  {isRollingBack ? (
-                    <>
-                      <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white mr-2"></div>
-                      Rolling back...
-                    </>
-                  ) : (
-                    <>
-                      <RotateCcwIcon className="h-4 w-4 mr-2" />
-                      Confirm Rollback
-                    </>
+
+                <div className="px-6 py-4 space-y-6">
+                  {/* Configuration Info */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                      <h4 className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Device Information</h4>
+                      <div className="bg-gray-50 dark:bg-gray-700 p-3 rounded-lg space-y-1">
+                        <p className="text-sm dark:text-gray-300"><strong>Name:</strong> {selectedConfig.device_name}</p>
+                        <p className="text-sm dark:text-gray-300"><strong>Type:</strong> {selectedConfig.device_type}</p>
+                        <p className="text-sm dark:text-gray-300 font-mono tabular-nums"><strong>IP:</strong> {selectedConfig.ip_address}</p>
+                      </div>
+                    </div>
+
+                    <div>
+                      <h4 className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Configuration Status</h4>
+                      <div className="bg-gray-50 dark:bg-gray-700 p-3 rounded-lg space-y-1">
+                        <div className="flex items-center">
+                          <span className="text-sm dark:text-gray-300 mr-2"><strong>Status:</strong></span>
+                          <StatusBadge status={selectedConfig.status} size="sm" dot />
+                        </div>
+                        <p className="text-sm dark:text-gray-300 tabular-nums"><strong>Created:</strong> {formatDate(selectedConfig.created_at)}</p>
+                        {selectedConfig.deployed_at && (
+                          <p className="text-sm dark:text-gray-300 tabular-nums"><strong>Deployed:</strong> {formatDate(selectedConfig.deployed_at)}</p>
+                        )}
+                        {selectedConfig.deployment_time && (
+                          <p className="text-sm text-green-600 dark:text-green-400 font-medium tabular-nums">
+                            <strong>Deployment Time:</strong> {(selectedConfig.deployment_time / 1000).toFixed(2)}s
+                            <span className="text-gray-500 dark:text-gray-400 ml-2">({selectedConfig.deployment_time}ms)</span>
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Original Prompt */}
+                  <div>
+                    <h4 className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Original Prompt</h4>
+                    <div className="bg-gray-50 dark:bg-gray-700 p-4 rounded-lg">
+                      <p className="text-sm text-gray-800 dark:text-gray-200">{selectedConfig.prompt}</p>
+                    </div>
+                  </div>
+
+                  {/* Generated Configuration */}
+                  <div>
+                    <h4 className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Generated Configuration</h4>
+                    <VirtualizedCodeViewer
+                      text={selectedConfig.generated_config || ''}
+                      maxHeight={320}
+                      copyLabel="Copy Config"
+                      emptyMessage="No configuration generated."
+                    />
+                  </div>
+
+                  {/* AI Explanation */}
+                  {selectedConfig.explanation && selectedConfig.explanation.success && (
+                    <div>
+                      <h4 className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">AI Explanation</h4>
+                      <div className="bg-blue-50 dark:bg-blue-900/30 p-4 rounded-lg">
+                        <p className="text-sm text-blue-800 dark:text-blue-300 whitespace-pre-wrap">
+                          {selectedConfig.explanation.explanation}
+                        </p>
+                      </div>
+                    </div>
                   )}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>,
-        document.body
-      )}
+
+                  {/* Deployed Configuration (if different) */}
+                  {selectedConfig.deployed_config && selectedConfig.deployed_config !== selectedConfig.generated_config && (
+                    <div>
+                      <h4 className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Deployed Configuration</h4>
+                      <VirtualizedCodeViewer
+                        text={selectedConfig.deployed_config || ''}
+                        maxHeight={320}
+                        copyLabel="Copy Config"
+                      />
+                    </div>
+                  )}
+
+                  {/* Error Message */}
+                  {selectedConfig.error_message && (
+                    <div>
+                      <h4 className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Error Details</h4>
+                      <div className="bg-red-50 dark:bg-red-900/30 p-4 rounded-lg border border-red-200 dark:border-red-700">
+                        <p className="text-sm text-red-600 dark:text-red-400">{selectedConfig.error_message}</p>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="px-6 py-4 bg-gray-50 dark:bg-gray-900 border-t border-gray-200 dark:border-gray-700 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setShowModal(false)}
+                    className="btn btn-secondary btn-md"
+                  >
+                    Close
+                  </button>
+                </div>
+              </>
+            )}
+          </DialogPanel>
+        </div>
+      </Dialog>
+
+      {/* Rollback Confirmation Modal */}
+      <Dialog
+        open={showRollbackModal && Boolean(rollbackTarget)}
+        onClose={() => !isRollingBack && setShowRollbackModal(false)}
+        className="relative z-50"
+      >
+        <DialogBackdrop className="fixed inset-0 bg-black/50 backdrop-blur-sm" />
+        <div className="fixed inset-0 flex items-center justify-center p-4 overflow-y-auto">
+          <DialogPanel className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl shadow-xl max-w-md w-full overflow-hidden animate-fade-in">
+            {rollbackTarget && (
+              <>
+                <div className="px-6 py-4 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between">
+                  <DialogTitle as="h3" className="text-lg font-medium text-gray-900 dark:text-white flex items-center gap-2">
+                    <RotateCcwIcon className="h-5 w-5 text-yellow-500" />
+                    Rollback Configuration
+                  </DialogTitle>
+                  <button
+                    type="button"
+                    onClick={() => !isRollingBack && setShowRollbackModal(false)}
+                    disabled={isRollingBack}
+                    aria-label="Close rollback modal"
+                    className="rounded-md text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 disabled:opacity-50"
+                  >
+                    <XCircleIcon className="h-6 w-6" />
+                  </button>
+                </div>
+
+                <div className="px-6 py-4 space-y-4">
+                  <div className="bg-yellow-50 dark:bg-yellow-900/30 p-4 rounded-lg border border-yellow-200 dark:border-yellow-700">
+                    <p className="text-sm text-yellow-800 dark:text-yellow-300">
+                      <strong>Warning:</strong> This will deploy the selected configuration to the device,
+                      replacing the current active configuration.
+                    </p>
+                  </div>
+
+                  <div className="bg-gray-50 dark:bg-gray-700 p-3 rounded-lg space-y-2">
+                    <p className="text-sm dark:text-gray-300">
+                      <strong>Device:</strong> {rollbackTarget.device_name}
+                    </p>
+                    <p className="text-sm dark:text-gray-300">
+                      <strong>Configuration:</strong> {rollbackTarget.prompt?.substring(0, 100)}
+                      {rollbackTarget.prompt?.length > 100 ? '...' : ''}
+                    </p>
+                    <p className="text-sm dark:text-gray-300 tabular-nums">
+                      <strong>Originally Deployed:</strong> {formatDate(rollbackTarget.deployed_at)}
+                    </p>
+                  </div>
+
+                  <div>
+                    <label htmlFor="rollbackReason" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                      Reason for Rollback (Optional)
+                    </label>
+                    <textarea
+                      id="rollbackReason"
+                      value={rollbackReason}
+                      onChange={(e) => setRollbackReason(e.target.value)}
+                      placeholder="e.g., Configuration caused network issues"
+                      className="input"
+                      rows={3}
+                      disabled={isRollingBack}
+                    />
+                  </div>
+                </div>
+
+                <div className="px-6 py-4 bg-gray-50 dark:bg-gray-900 border-t border-gray-200 dark:border-gray-700 flex justify-end space-x-3">
+                  <button
+                    type="button"
+                    onClick={() => setShowRollbackModal(false)}
+                    disabled={isRollingBack}
+                    className="btn btn-secondary btn-md"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleRollback}
+                    disabled={isRollingBack}
+                    className="btn btn-warning btn-md"
+                  >
+                    {isRollingBack ? (
+                      <>
+                        <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white mr-2"></div>
+                        Rolling back...
+                      </>
+                    ) : (
+                      <>
+                        <RotateCcwIcon className="h-4 w-4 mr-2" />
+                        Confirm Rollback
+                      </>
+                    )}
+                  </button>
+                </div>
+              </>
+            )}
+          </DialogPanel>
+        </div>
+      </Dialog>
 
       {/* Confirmation Modal */}
       <ConfirmationModal

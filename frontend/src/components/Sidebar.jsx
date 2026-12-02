@@ -12,7 +12,8 @@ import {
   ChevronLeft,
   ChevronRight,
   Sun,
-  Moon
+  Moon,
+  Search
 } from 'lucide-react';
 import { useTheme } from '../context/ThemeContext';
 import UserMenu from './UserMenu';
@@ -26,7 +27,7 @@ const navigation = [
   { name: 'Audit Logs', href: '/audit-logs', icon: ShieldCheck },
 ];
 
-function Sidebar({ connectionStatus = { backend: 'checking', database: 'checking', version: null }, isCollapsed = false, onToggleCollapse }) {
+function Sidebar({ connectionStatus = { backend: 'checking', database: 'checking', version: null }, isCollapsed = false, onToggleCollapse, onOpenCommandPalette }) {
   const location = useLocation();
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const { isDark, toggleTheme } = useTheme();
@@ -82,13 +83,24 @@ function Sidebar({ connectionStatus = { backend: 'checking', database: 'checking
             </button>
             
             <Link to="/" className="flex items-center space-x-2" onClick={() => setIsMobileMenuOpen(false)}>
-              <img src="/Logo-Project - New.svg" alt="Network Management Platform" className="h-8 w-8 rounded-lg" />
+              <img src="/logo.png" alt="Network Management Platform" className="h-8 w-8 rounded-lg" />
               <span className="text-lg font-bold text-gray-900 dark:text-white">NetAutomate</span>
             </Link>
           </div>
 
-          {/* Right side - Theme toggle and Status indicator */}
-          <div className="flex items-center space-x-3">
+          {/* Right side - Command palette, Theme toggle and Status indicator */}
+          <div className="flex items-center space-x-2">
+            {onOpenCommandPalette && (
+              <button
+                type="button"
+                onClick={onOpenCommandPalette}
+                className="p-2 rounded-lg text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
+                title="Quick search & commands (Ctrl+K)"
+                aria-label="Open command palette"
+              >
+                <Search className="h-5 w-5" />
+              </button>
+            )}
             <button
               onClick={toggleTheme}
               className="p-2 rounded-lg text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
@@ -118,13 +130,13 @@ function Sidebar({ connectionStatus = { backend: 'checking', database: 'checking
         lg:translate-x-0 lg:static lg:inset-0
         ${isCollapsed ? 'lg:w-20' : 'lg:w-64'}
         ${isMobileMenuOpen ? 'translate-x-0 w-72' : '-translate-x-full lg:translate-x-0'}
-        transition-all duration-300 ease-in-out
+        transition-[width,transform] duration-300 ease-in-out
       `}>
         <div className="flex flex-col h-full">
           {/* Desktop Logo */}
           <div className="hidden lg:flex items-center justify-between px-4 py-4 border-b border-gray-200 dark:border-gray-700">
             <Link to="/" className={`flex items-center ${isCollapsed ? 'justify-center w-full' : 'space-x-3'}`}>
-              <img src="/Logo-Project - New.svg" alt="Network Management Platform" className="h-10 w-10 rounded-lg flex-shrink-0" />
+              <img src="/logo.png" alt="Network Management Platform" className="h-10 w-10 rounded-lg flex-shrink-0" />
               {!isCollapsed && (
                 <div className="overflow-hidden">
                   <span className="text-xl font-bold text-gray-900 dark:text-white whitespace-nowrap">NetAutomate</span>
@@ -149,6 +161,31 @@ function Sidebar({ connectionStatus = { backend: 'checking', database: 'checking
 
           {/* Mobile Header - spacing for fixed navbar */}
           <div className="lg:hidden h-4"></div>
+
+          {/* Desktop Quick Search / Command Palette Trigger */}
+          {onOpenCommandPalette && (
+            <div className="hidden lg:block px-3 pt-3">
+              <button
+                type="button"
+                onClick={onOpenCommandPalette}
+                title="Command Palette (Ctrl+K)"
+                aria-label="Open command palette"
+                className={`w-full flex items-center ${
+                  isCollapsed ? 'justify-center px-2 py-2.5' : 'justify-between px-3 py-2'
+                } rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/80 text-xs text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200 hover:border-gray-300 dark:hover:border-gray-600 transition-colors`}
+              >
+                <span className="flex items-center gap-2">
+                  <Search className="h-4 w-4 shrink-0" />
+                  {!isCollapsed && <span>Quick Search...</span>}
+                </span>
+                {!isCollapsed && (
+                  <kbd className="px-1.5 py-0.5 text-[10px] font-mono bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded">
+                    Ctrl K
+                  </kbd>
+                )}
+              </button>
+            </div>
+          )}
 
           {/* Navigation */}
           <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto custom-scrollbar">
@@ -185,6 +222,26 @@ function Sidebar({ connectionStatus = { backend: 'checking', database: 'checking
               );
             })}
           </nav>
+
+          {/* Desktop System Status */}
+          <div
+            className={`hidden lg:flex items-center ${isCollapsed ? 'justify-center px-2 py-2' : 'justify-between px-4 py-2'} border-t border-gray-200 dark:border-gray-700 text-xs text-gray-500 dark:text-gray-400`}
+            title={`Backend: ${connectionStatus.backend} | Database: ${connectionStatus.database}`}
+          >
+            <div className="flex items-center gap-2">
+              <span className={`h-2 w-2 rounded-full flex-shrink-0 ${getStatusDisplay(overallStatus).color} ${overallStatus === 'checking' ? 'status-pulse' : ''}`} />
+              {!isCollapsed && (
+                <span className="font-medium">
+                  {overallStatus === 'connected' ? 'API Online' : overallStatus === 'error' ? 'API Offline' : 'Checking API'}
+                </span>
+              )}
+            </div>
+            {!isCollapsed && connectionStatus.version && (
+              <span className="font-mono text-[11px] text-gray-400 dark:text-gray-500 tabular-nums">
+                v{connectionStatus.version}
+              </span>
+            )}
+          </div>
 
           {/* User Menu */}
           <div className={`p-4 border-t border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/50 ${isCollapsed ? 'flex flex-col items-center' : ''}`}>

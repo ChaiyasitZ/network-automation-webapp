@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useCallback, useMemo, useRef } from 'react';
 import axios from 'axios';
 import toast from 'react-hot-toast';
 import {
@@ -7,28 +7,29 @@ import {
   CheckCircleIcon,
   ServerIcon,
   RefreshCwIcon,
-  ChevronDownIcon,
   XCircleIcon,
-  GitCompare,
-  AlertTriangle,
-  ShieldCheck,
-  ShieldAlert
+  GitCompare
 } from 'lucide-react';
 import ConfirmationModal from '../components/ConfirmationModal';
 import ConfigProgressModal from '../components/ConfigProgressModal';
-import DeviceIcon from '../components/DeviceIcon';
-import ZoomControls from '../components/ZoomControls';
+import DeviceMultiSelector from '../components/configurations/DeviceMultiSelector';
+import DryRunDiffPanel from '../components/configurations/DryRunDiffPanel';
+import VirtualizedCodeViewer from '../components/VirtualizedCodeViewer';
+import { PageHeader } from '../components/ui';
 import { useConfirmation } from '../hooks/useConfirmation';
 import { useResponsive } from '../hooks/useResponsive';
+import { useDevicesQuery, useInvalidateNetworkQueries } from '../hooks/useApiQueries';
 import { validateConfigPrompt, getValidationErrorMessage } from '../utils/promptValidator';
 
 function Configurations() {
   const { getFormStyles } = useResponsive();
   const formStyles = getFormStyles();
+  const { invalidateConfigurations, invalidateBackups, invalidateAuditLogs } = useInvalidateNetworkQueries();
 
-  const [devices, setDevices] = useState([]);
-  const [showDeviceDropdown, setShowDeviceDropdown] = useState(false);
-  const [devicesLoading, setDevicesLoading] = useState(false);
+  const devicesQuery = useDevicesQuery({ status: 'active' });
+  const devices = useMemo(() => devicesQuery.data || [], [devicesQuery.data]);
+  const devicesLoading = devicesQuery.isFetching;
+
   const [selectedDevices, setSelectedDevices] = useState([]);
   const [multiDeviceResults, setMultiDeviceResults] = useState([]);
   const [activeResultTab, setActiveResultTab] = useState(0);
@@ -44,41 +45,16 @@ function Configurations() {
   const [isRunningDryRun, setIsRunningDryRun] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [editedConfig, setEditedConfig] = useState('');
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
+  const [isEdited, setIsEdited] = useState(false);
   const [showConfigProgressModal, setShowConfigProgressModal] = useState(false);
   const [generationError, setGenerationError] = useState(null);
 
-  const deviceDropdownRef = useRef(null);
+  const generateAbortRef = useRef(null);
   const { confirmationState, showConfirmation } = useConfirmation();
 
   const displayConfig = generatedConfig?.generated_config;
-
-  // Close device dropdown when clicking outside
-  useEffect(() => {
-    const handleClickOutside = (event) => {
-      if (deviceDropdownRef.current && !deviceDropdownRef.current.contains(event.target)) {
-        setShowDeviceDropdown(false);
-      }
-    };
-
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
-
-  const fetchDevices = useCallback(async () => {
-    setDevicesLoading(true);
-    try {
-      const response = await axios.get('/devices?status=active');
-      setDevices(response.data.devices || []);
-    } catch (error) {
-      console.error('Error fetching devices:', error);
-    } finally {
-      setDevicesLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchDevices();
-  }, [fetchDevices]);
+  const handleDismissDryRun = useCallback(() => setDryRunResult(null), []);
 
   // Translation dictionary for network configuration terms
   const translationDict = useMemo(() => ({
@@ -209,11 +185,15 @@ function Configurations() {
       return;
     }
 
+    const controller = new AbortController();
+    generateAbortRef.current = controller;
+
     setIsGenerating(true);
     setGenerationError(null);
     setShowConfigProgressModal(true);
     setMultiDeviceResults([]);
     setDryRunResult(null);
+    setIsEdited(false);
 
     try {
       if (isMultiDevice) {
@@ -225,7 +205,7 @@ function Configurations() {
         const response = await axios.post('/configurations/generate-multi', {
           device_ids: validDeviceIds,
           prompt
-        });
+        }, { signal: controller.signal });
 
         if (response.data.success && response.data.results) {
           setMultiDeviceResults(response.data.results);
@@ -238,6 +218,8 @@ function Configurations() {
             setEditedConfig(firstSuccess.configuration.generated_config);
           }
           setIsEditing(false);
+          invalidateConfigurations();
+          invalidateAuditLogs();
           toast.success(`Generated configurations for ${response.data.succeeded}/${response.data.total} devices`);
         } else {
           throw new Error(response.data.message || 'Multi-device generation failed');
@@ -248,18 +230,25 @@ function Configurations() {
       const response = await axios.post('/configurations/generate', {
         device_id: selectedDevices[0],
         prompt
-      });
+      }, { signal: controller.signal });
 
       if (response.data.configuration) {
         setGeneratedConfig(response.data.configuration);
         setValidation(response.data.configuration.validation);
         setEditedConfig(response.data.configuration.generated_config);
         setIsEditing(false);
+        invalidateConfigurations();
+        invalidateAuditLogs();
         toast.success('Configuration generated successfully!');
       } else {
         throw new Error(response.data.error || 'No configuration generated');
       }
     } catch (error) {
+      if (axios.isCancel(error) || error?.name === 'CanceledError' || error?.code === 'ERR_CANCELED') {
+        toast('Configuration generation cancelled');
+        return;
+      }
+
       console.error('❌ Error generating configuration:', error);
       let errorMessage = '';
       let showSuggestions = false;
@@ -294,7 +283,83 @@ function Configurations() {
         toast.error(errorMessage);
       }
     } finally {
+      if (generateAbortRef.current === controller) {
+        generateAbortRef.current = null;
+      }
       setIsGenerating(false);
+    }
+  };
+
+  const handleCancelGeneration = () => {
+    if (generateAbortRef.current) {
+      generateAbortRef.current.abort();
+      generateAbortRef.current = null;
+    }
+    setIsGenerating(false);
+    setShowConfigProgressModal(false);
+  };
+
+  const handleSaveEditedConfig = async () => {
+    if (!generatedConfig) return;
+    if (!editedConfig.trim()) {
+      toast.error('Configuration cannot be empty');
+      return;
+    }
+
+    const configId = generatedConfig.id || generatedConfig._id;
+    if (!configId) {
+      setGeneratedConfig({ ...generatedConfig, generated_config: editedConfig });
+      setDryRunResult(null);
+      setIsEdited(true);
+      setIsEditing(false);
+      return;
+    }
+
+    setIsSavingEdit(true);
+    try {
+      const response = await axios.put(`/configurations/${configId}`, {
+        generated_config: editedConfig
+      });
+      const savedText = response.data?.configuration?.generated_config ?? editedConfig;
+
+      setGeneratedConfig((prev) => (prev ? {
+        ...prev,
+        generated_config: savedText,
+        deployment_config: savedText
+      } : prev));
+
+      setMultiDeviceResults((prev) => prev.map((r) => {
+        const rConfigId = r.configuration?.id || r.configuration?._id;
+        if (r.success && rConfigId && String(rConfigId) === String(configId)) {
+          return {
+            ...r,
+            configuration: {
+              ...r.configuration,
+              generated_config: savedText,
+              deployment_config: savedText
+            }
+          };
+        }
+        return r;
+      }));
+
+      setEditedConfig(savedText);
+      setDryRunResult(null);
+      setIsEdited(true);
+      setIsEditing(false);
+      invalidateConfigurations();
+      invalidateAuditLogs();
+
+      if (response.data?.safety && !response.data.safety.allowed) {
+        toast.error('Edits saved, but safety policy flagged dangerous commands. Run Dry-Run before deploying.', { duration: 6000 });
+      } else {
+        toast.success('Configuration edits saved');
+      }
+    } catch (error) {
+      console.error('Error saving configuration edits:', error);
+      toast.error(error.response?.data?.message || 'Failed to save configuration edits');
+    } finally {
+      setIsSavingEdit(false);
     }
   };
 
@@ -339,13 +404,16 @@ function Configurations() {
     if (!generatedConfig) return;
 
     const configId = generatedConfig.id || generatedConfig._id;
+    const currentConfigText = isEditing ? editedConfig : generatedConfig.generated_config;
 
     // Verify generated interface names against live device interfaces
     if (configId) {
       let verifyResult = null;
       const verifyToastId = toast.loading('Checking interface names against the device...');
       try {
-        const verifyResponse = await axios.post(`/configurations/${configId}/verify-interfaces`);
+        const verifyResponse = await axios.post(`/configurations/${configId}/verify-interfaces`, {
+          override_config: currentConfigText
+        });
         verifyResult = verifyResponse.data;
       } catch (verifyError) {
         console.warn('Interface verification failed, proceeding without it:', verifyError.message);
@@ -392,7 +460,8 @@ function Configurations() {
       }
 
       const response = await axios.post('/configurations/apply', {
-        configuration_id: String(configId)
+        configuration_id: String(configId),
+        override_config: currentConfigText
       });
 
       const deploymentTime = response.data?.deployment_time || response.data?.deployment_time_ms || null;
@@ -401,16 +470,25 @@ function Configurations() {
 
       setGeneratedConfig({
         ...generatedConfig,
+        generated_config: currentConfigText,
+        deployment_config: currentConfigText,
         status: 'deployed',
         deployment_time: deploymentTime
       });
+      setIsEditing(false);
 
       setMultiDeviceResults(prev => prev.map(r => {
         const rConfigId = r.configuration?.id || r.configuration?._id;
         if (r.success && rConfigId && String(rConfigId) === String(configId)) {
           return {
             ...r,
-            configuration: { ...r.configuration, status: 'deployed', deployment_time: deploymentTime }
+            configuration: {
+              ...r.configuration,
+              generated_config: currentConfigText,
+              deployment_config: currentConfigText,
+              status: 'deployed',
+              deployment_time: deploymentTime
+            }
           };
         }
         return r;
@@ -424,6 +502,10 @@ function Configurations() {
       const successMessage = deploymentTimeSeconds
         ? `Configuration deployed successfully in ${deploymentTimeSeconds}s!${backupSuffix}`
         : `Configuration deployed successfully!${backupSuffix}`;
+
+      invalidateConfigurations();
+      invalidateBackups();
+      invalidateAuditLogs();
 
       toast.success(successMessage, { id: toastId, duration: 5000 });
     } catch (error) {
@@ -541,6 +623,11 @@ function Configurations() {
     }
 
     setIsApplyingAll(false);
+    if (succeeded > 0) {
+      invalidateConfigurations();
+      invalidateBackups();
+      invalidateAuditLogs();
+    }
 
     if (failed === 0) {
       toast.success(`Deployed successfully to all ${succeeded} device(s)!`, { id: toastId, duration: 5000 });
@@ -559,6 +646,7 @@ function Configurations() {
     setGeneratedConfig(null);
     setValidation(null);
     setDryRunResult(null);
+    setIsEdited(false);
     setIsEditing(false);
     setEditedConfig('');
   };
@@ -588,30 +676,23 @@ function Configurations() {
   return (
     <div className="space-y-4">
       {/* Header */}
-      <div className="flex justify-between items-center">
-        <div>
-          <h1 className="text-2xl font-bold text-gray-900 dark:text-white flex items-center gap-2">
-            <div className="p-1.5 bg-purple-100 dark:bg-purple-900/50 rounded-lg">
-              <BrainCircuitIcon className="h-6 w-6 text-purple-600 dark:text-purple-400" />
-            </div>
-            Gemini Configuration Generator
-          </h1>
-          <p className="mt-1 text-sm text-gray-600 dark:text-gray-400">
-            Generate Cisco CLI configurations using Google Gemini AI and deploy over SSH
-          </p>
-        </div>
-        <div className="flex items-center gap-3">
-          <ZoomControls />
+      <PageHeader
+        title="Gemini Configuration Generator"
+        subtitle="Generate Cisco CLI configurations using Google Gemini AI and deploy over SSH"
+        icon={BrainCircuitIcon}
+        iconColor="purple"
+        actions={
           <button
-            onClick={fetchDevices}
+            type="button"
+            onClick={() => devicesQuery.refetch()}
             disabled={devicesLoading}
             className="btn btn-secondary btn-md"
           >
             <RefreshCwIcon className={`h-4 w-4 mr-2 ${devicesLoading ? 'animate-spin' : ''}`} />
             Refresh
           </button>
-        </div>
-      </div>
+        }
+      />
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Generation Form */}
@@ -627,109 +708,12 @@ function Configurations() {
               onSubmit={handleGenerateConfiguration}
               className={formStyles.formGap}
             >
-              <div>
-                <label className={`block ${formStyles.labelSize} font-medium text-gray-700 dark:text-gray-300 mb-1`}>
-                  Select Device(s)
-                </label>
-                <div className="relative" ref={deviceDropdownRef}>
-                  <button
-                    type="button"
-                    onClick={() => setShowDeviceDropdown(!showDeviceDropdown)}
-                    className="input w-full text-left flex items-center justify-between"
-                  >
-                    {selectedDevices.length > 0 ? (
-                      <div className="flex items-center gap-2 flex-1 min-w-0">
-                        <span className="inline-flex items-center justify-center h-5 min-w-[1.25rem] px-1.5 text-xs font-bold bg-blue-600 text-white rounded-full">
-                          {selectedDevices.length}
-                        </span>
-                        <span className="truncate">
-                          {selectedDevices.length === 1
-                            ? devices.find(d => (d.id || d._id) === selectedDevices[0])?.name || 'Selected'
-                            : `${selectedDevices.length} devices selected`}
-                        </span>
-                      </div>
-                    ) : (
-                      <span className="text-gray-500 dark:text-gray-400">Choose device(s)...</span>
-                    )}
-                    <ChevronDownIcon className={`h-5 w-5 text-gray-400 transition-transform flex-shrink-0 ${showDeviceDropdown ? 'rotate-180' : ''}`} />
-                  </button>
-
-                  {showDeviceDropdown && (
-                    <div className="absolute z-50 w-full mt-1 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl shadow-lg max-h-64 overflow-y-auto">
-                      <div className="px-4 py-2 border-b border-gray-100 dark:border-gray-700 flex items-center justify-between sticky top-0 bg-white dark:bg-gray-800 z-10">
-                        <label className="flex items-center gap-2 cursor-pointer text-sm text-gray-600 dark:text-gray-400">
-                          <input
-                            type="checkbox"
-                            checked={selectedDevices.length === devices.length && devices.length > 0}
-                            onChange={(e) => {
-                              if (e.target.checked) {
-                                setSelectedDevices(devices.map(d => d.id || d._id));
-                              } else {
-                                setSelectedDevices([]);
-                              }
-                            }}
-                            className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
-                          />
-                          Select All
-                        </label>
-                        {selectedDevices.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => setSelectedDevices([])}
-                            className="text-xs text-gray-500 hover:text-red-500 transition-colors"
-                          >
-                            Clear
-                          </button>
-                        )}
-                      </div>
-                      {devices.map((device) => (
-                        <label
-                          key={device.id || device._id}
-                          className={`px-4 py-3 hover:bg-blue-50 dark:hover:bg-blue-900/30 cursor-pointer flex items-center gap-3 transition-colors ${
-                            selectedDevices.includes(device.id || device._id) ? 'bg-blue-50 dark:bg-blue-900/30' : ''
-                          }`}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={selectedDevices.includes(device.id || device._id)}
-                            onChange={(e) => {
-                              if (e.target.checked) {
-                                setSelectedDevices([...selectedDevices, device.id || device._id]);
-                              } else {
-                                setSelectedDevices(selectedDevices.filter(id => id !== (device.id || device._id)));
-                              }
-                            }}
-                            className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
-                          />
-                          <div className={`p-1.5 rounded-lg ${
-                            device.status === 'active' ? 'bg-green-100 dark:bg-green-900/50' :
-                            device.status === 'inactive' ? 'bg-red-100 dark:bg-red-900/50' : 'bg-amber-100 dark:bg-amber-900/50'
-                          }`}>
-                            <DeviceIcon
-                              deviceType={device.type}
-                              layer={device.layer}
-                              className={`h-5 w-5 ${
-                                device.status === 'active' ? 'text-green-600 dark:text-green-400' :
-                                device.status === 'inactive' ? 'text-red-600 dark:text-red-400' : 'text-amber-600 dark:text-amber-400'
-                              }`}
-                            />
-                          </div>
-                          <div className="flex-1 min-w-0">
-                            <div className="font-medium text-gray-900 dark:text-white truncate">{device.name}</div>
-                            <div className="text-xs text-gray-500 dark:text-gray-400 truncate">
-                              {device.type}{device.layer ? ` (${device.layer === 'layer-2' ? 'L2' : 'L3'})` : ''} • {device.ip_address}
-                            </div>
-                          </div>
-                          {device.status === 'active' && (
-                            <span className="w-2 h-2 bg-green-500 rounded-full flex-shrink-0"></span>
-                          )}
-                        </label>
-                      ))}
-                    </div>
-                  )}
-                </div>
-                <input type="hidden" value={selectedDevices.length > 0 ? 'ok' : ''} required />
-              </div>
+              <DeviceMultiSelector
+                devices={devices}
+                selectedDevices={selectedDevices}
+                onChange={setSelectedDevices}
+                labelSize={formStyles.labelSize}
+              />
 
               <div>
                 <div className="flex items-center justify-between mb-2">
@@ -902,6 +886,7 @@ function Configurations() {
                     onClick={() => {
                       setActiveResultTab(index);
                       setDryRunResult(null);
+                      setIsEdited(false);
                       if (result.success && result.configuration) {
                         setGeneratedConfig(result.configuration);
                         setValidation(result.configuration.validation);
@@ -964,6 +949,9 @@ function Configurations() {
                     </span>
                   </div>
                   <div className="flex items-center gap-2">
+                    {isEdited && (
+                      <span className="badge badge-purple text-xs">Edited</span>
+                    )}
                     <span className={`badge ${
                       generatedConfig.status === 'deployed' ? 'badge-success' :
                       generatedConfig.status === 'failed' ? 'badge-danger' : 'badge-info'
@@ -971,6 +959,42 @@ function Configurations() {
                       {generatedConfig.status}
                     </span>
                   </div>
+                </div>
+
+                {/* 3-Step Workflow Indicator */}
+                <div className="mt-3 pt-2.5 border-t border-gray-200 dark:border-gray-600 flex flex-wrap items-center gap-2 text-xs">
+                  <span className="inline-flex items-center gap-1 font-medium text-green-600 dark:text-green-400">
+                    <span className="w-4 h-4 rounded-full bg-green-100 dark:bg-green-900/50 flex items-center justify-center text-[10px] font-bold">1</span>
+                    Generated
+                  </span>
+                  <span className="text-gray-400">→</span>
+                  <span className={`inline-flex items-center gap-1 font-medium ${
+                    dryRunResult
+                      ? 'text-green-600 dark:text-green-400'
+                      : generatedConfig.status === 'deployed'
+                        ? 'text-gray-500 dark:text-gray-400'
+                        : 'text-blue-600 dark:text-blue-400'
+                  }`}>
+                    <span className={`w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-bold ${
+                      dryRunResult
+                        ? 'bg-green-100 dark:bg-green-900/50'
+                        : 'bg-blue-100 dark:bg-blue-900/50'
+                    }`}>2</span>
+                    Dry-Run / Diff
+                  </span>
+                  <span className="text-gray-400">→</span>
+                  <span className={`inline-flex items-center gap-1 font-medium ${
+                    generatedConfig.status === 'deployed'
+                      ? 'text-green-600 dark:text-green-400'
+                      : 'text-gray-500 dark:text-gray-400'
+                  }`}>
+                    <span className={`w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-bold ${
+                      generatedConfig.status === 'deployed'
+                        ? 'bg-green-100 dark:bg-green-900/50'
+                        : 'bg-gray-200 dark:bg-gray-600'
+                    }`}>3</span>
+                    Deploy
+                  </span>
                 </div>
 
                 <div className="mt-2 flex items-center flex-wrap text-xs text-gray-500 dark:text-gray-400">
@@ -1005,152 +1029,7 @@ function Configurations() {
                 </div>
               )}
 
-              {dryRunResult && (
-                <div className="bg-gray-50 dark:bg-gray-800/70 rounded-lg p-4 border border-gray-200 dark:border-gray-700 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <GitCompare className="h-4 w-4 text-purple-600 dark:text-purple-400" />
-                      <h4 className="text-sm font-semibold text-gray-900 dark:text-white">
-                        Dry-Run & Diff Preview
-                      </h4>
-                      <span className="badge badge-info text-xs">
-                        {dryRunResult.baselineSource === 'live-ssh'
-                          ? 'Baseline: Live SSH'
-                          : dryRunResult.baselineSource === 'latest-backup'
-                            ? 'Baseline: Latest Backup'
-                            : 'Baseline: None'}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2 text-xs">
-                      <span className="px-2 py-0.5 rounded bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-300 font-mono">
-                        +{dryRunResult.diff?.summary?.additions ?? 0}
-                      </span>
-                      <span className="px-2 py-0.5 rounded bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-300 font-mono">
-                        -{dryRunResult.diff?.summary?.removals ?? 0}
-                      </span>
-                      <span className="px-2 py-0.5 rounded bg-gray-200 text-gray-700 dark:bg-gray-700 dark:text-gray-300 font-mono">
-                        ={dryRunResult.diff?.summary?.unchanged ?? 0}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setDryRunResult(null)}
-                        className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 ml-1"
-                        title="Dismiss Dry-Run Preview"
-                      >
-                        <XCircleIcon className="h-4 w-4" />
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Safety Policy Result */}
-                  {dryRunResult.safety && (
-                    <div className={`rounded-md p-3 text-xs border ${
-                      dryRunResult.safety.allowed
-                        ? 'bg-green-50 dark:bg-green-900/20 border-green-200 dark:border-green-800 text-green-800 dark:text-green-300'
-                        : 'bg-red-50 dark:bg-red-900/20 border-red-200 dark:border-red-800 text-red-800 dark:text-red-300'
-                    }`}>
-                      <div className="flex items-center gap-2 font-medium">
-                        {dryRunResult.safety.allowed ? (
-                          <>
-                            <ShieldCheck className="h-4 w-4 shrink-0" />
-                            <span>Safety Policy Passed</span>
-                          </>
-                        ) : (
-                          <>
-                            <ShieldAlert className="h-4 w-4 shrink-0" />
-                            <span>Safety Policy Blocked Dangerous Commands</span>
-                          </>
-                        )}
-                      </div>
-                      {dryRunResult.safety.violations?.length > 0 && (
-                        <ul className="mt-1.5 list-disc list-inside space-y-0.5">
-                          {dryRunResult.safety.violations.map((v, idx) => (
-                            <li key={idx}>{v.reason || v.line || v}</li>
-                          ))}
-                        </ul>
-                      )}
-                      {dryRunResult.safety.warnings?.length > 0 && (
-                        <div className="mt-2 pt-2 border-t border-yellow-200 dark:border-yellow-800/60 text-yellow-800 dark:text-yellow-300">
-                          <div className="flex items-center gap-1.5 font-medium">
-                            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                            <span>Warnings:</span>
-                          </div>
-                          <ul className="mt-1 list-disc list-inside space-y-0.5">
-                            {dryRunResult.safety.warnings.map((w, idx) => (
-                              <li key={idx}>{w.reason || w.line || w}</li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Interface Verification Result */}
-                  {dryRunResult.interfaces?.checked && (
-                    <div className={`rounded-md p-3 text-xs border ${
-                      dryRunResult.interfaces.blocked
-                        ? 'bg-yellow-50 dark:bg-yellow-900/20 border-yellow-200 dark:border-yellow-800 text-yellow-800 dark:text-yellow-300'
-                        : 'bg-green-50 dark:bg-green-900/20 border-green-200 dark:border-green-800 text-green-800 dark:text-green-300'
-                    }`}>
-                      {dryRunResult.interfaces.blocked ? (
-                        <div>
-                          <div className="flex items-center gap-1.5 font-medium">
-                            <AlertTriangle className="h-4 w-4 shrink-0" />
-                            <span>Interface Mismatch Detected</span>
-                          </div>
-                          <ul className="mt-1 list-disc list-inside space-y-0.5">
-                            {(dryRunResult.interfaces.mismatches || []).map((m, idx) => (
-                              <li key={idx}>
-                                <span className="font-mono">{m.configInterface}</span>:{' '}
-                                {m.suggestion ? `did you mean ${m.suggestion}?` : m.reason}
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      ) : (
-                        <div className="flex items-center gap-1.5 font-medium">
-                          <CheckCircleIcon className="h-4 w-4 shrink-0" />
-                          <span>
-                            Interfaces verified ({dryRunResult.interfaces.matched?.length ?? 0} matched against device)
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Rollback Readiness */}
-                  {dryRunResult.rollbackReadiness?.note && (
-                    <div className="text-xs text-gray-600 dark:text-gray-400 bg-white dark:bg-gray-900/50 rounded px-3 py-2 border border-gray-200 dark:border-gray-700">
-                      <span className="font-medium text-gray-800 dark:text-gray-200">
-                        Rollback Readiness ({dryRunResult.rollbackReadiness.recommendedMethod}):
-                      </span>{' '}
-                      {dryRunResult.rollbackReadiness.note}
-                    </div>
-                  )}
-
-                  {/* Diff Lines */}
-                  <div className="bg-gray-900 rounded-md p-3 overflow-x-auto max-h-64 overflow-y-auto font-mono text-xs leading-relaxed">
-                    {(dryRunResult.diff?.lines || []).length === 0 ? (
-                      <div className="text-gray-400">No configuration differences detected.</div>
-                    ) : (
-                      dryRunResult.diff.lines.map((line, idx) => {
-                        const colorClass =
-                          line.type === 'add'
-                            ? 'text-green-400 bg-green-950/40'
-                            : line.type === 'remove'
-                              ? 'text-red-400 bg-red-950/40'
-                              : 'text-gray-400';
-                        return (
-                          <div key={idx} className={`px-1.5 whitespace-pre ${colorClass}`}>
-                            <span className="select-none mr-2 font-bold">{line.symbol || ' '}</span>
-                            <span>{line.text}</span>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-                </div>
-              )}
+              <DryRunDiffPanel dryRunResult={dryRunResult} onDismiss={handleDismissDryRun} />
 
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
@@ -1169,17 +1048,11 @@ function Configurations() {
                     ) : (
                       <>
                         <button
-                          onClick={() => {
-                            setGeneratedConfig({
-                              ...generatedConfig,
-                              generated_config: editedConfig
-                            });
-                            setDryRunResult(null);
-                            setIsEditing(false);
-                          }}
+                          onClick={handleSaveEditedConfig}
+                          disabled={isSavingEdit}
                           className="btn btn-primary btn-sm"
                         >
-                          Save
+                          {isSavingEdit ? 'Saving...' : 'Save'}
                         </button>
                         <button
                           onClick={() => {
@@ -1204,11 +1077,13 @@ function Configurations() {
                     spellCheck={false}
                   />
                 ) : (
-                  <div className="bg-gray-900 rounded-lg p-4 overflow-x-auto">
-                    <pre className="text-sm text-green-400 font-mono whitespace-pre-wrap">
-                      {displayConfig}
-                    </pre>
-                  </div>
+                  <VirtualizedCodeViewer
+                    text={displayConfig || ''}
+                    maxHeight={340}
+                    emptyMessage="No configuration generated"
+                    showLineNumbers={true}
+                    copyLabel="Copy Config"
+                  />
                 )}
               </div>
 
@@ -1247,6 +1122,7 @@ function Configurations() {
       <ConfigProgressModal
         isOpen={showConfigProgressModal}
         onClose={() => setShowConfigProgressModal(false)}
+        onCancel={handleCancelGeneration}
         isGenerating={isGenerating}
         error={generationError}
         generatedConfig={generatedConfig}

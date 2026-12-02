@@ -1,59 +1,53 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
+
+function getBucketFromHeight() {
+  if (typeof window === 'undefined') return 'desktop';
+  const h = window.innerHeight;
+  if (h <= 800) return 'notebook';
+  if (h <= 1100) return 'desktop';
+  return 'large';
+}
 
 /**
- * Hook to get responsive values based on screen size
- * Targets: Notebook (1366x768), Desktop (1920x1080), Mac Retina (various)
+ * Hook to get responsive values based on viewport height buckets.
+ * Uses matchMedia listeners so resizing only re-renders on breakpoint transitions.
  */
 export function useResponsive() {
-  const [screenSize, setScreenSize] = useState({
-    width: typeof window !== 'undefined' ? window.innerWidth : 1920,
-    height: typeof window !== 'undefined' ? window.innerHeight : 1080,
-  });
+  const [deviceType, setDeviceType] = useState(getBucketFromHeight);
 
   useEffect(() => {
-    const handleResize = () => {
-      setScreenSize({
-        width: window.innerWidth,
-        height: window.innerHeight,
-      });
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+
+    const mqNotebook = window.matchMedia('(max-height: 800px)');
+    const mqDesktop = window.matchMedia('(max-height: 1100px)');
+
+    const updateBucket = () => {
+      const next = mqNotebook.matches ? 'notebook' : mqDesktop.matches ? 'desktop' : 'large';
+      setDeviceType((prev) => (prev === next ? prev : next));
     };
 
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
+    mqNotebook.addEventListener('change', updateBucket);
+    mqDesktop.addEventListener('change', updateBucket);
+
+    return () => {
+      mqNotebook.removeEventListener('change', updateBucket);
+      mqDesktop.removeEventListener('change', updateBucket);
+    };
   }, []);
 
-  // Determine device type based on screen dimensions
-  const getDeviceType = () => {
-    const { height } = screenSize;
-    
-    // Notebook/Laptop: typically 1366x768 or similar
-    if (height <= 800) return 'notebook';
-    
-    // Desktop: typically 1920x1080
-    if (height <= 1100) return 'desktop';
-    
-    // Mac Retina / Large monitors: > 1100px height
-    return 'large';
-  };
-
   // Get items per page based on screen height
-  const getItemsPerPage = (type = 'default') => {
-    const deviceType = getDeviceType();
-    
+  const getItemsPerPage = useCallback((type = 'default') => {
     const itemsConfig = {
-      // For list views (devices, history) - odd numbers
       list: {
         notebook: 3,
         desktop: 5,
         large: 7,
       },
-      // For grid views (backups - 3 columns) - multiples of 3 that look balanced
       grid: {
-        notebook: 3,  // 1 row x 3 cols
-        desktop: 6,   // 2 rows x 3 cols
-        large: 9,     // 3 rows x 3 cols
+        notebook: 3,
+        desktop: 6,
+        large: 9,
       },
-      // For dashboard device grid
       dashboard: {
         notebook: 8,
         desktop: 12,
@@ -67,57 +61,37 @@ export function useResponsive() {
     };
 
     return itemsConfig[type]?.[deviceType] || itemsConfig.default[deviceType];
-  };
+  }, [deviceType]);
 
   // Get spacing classes based on screen size
-  const getSpacing = () => {
-    const deviceType = getDeviceType();
-    
-    return {
-      gap: deviceType === 'notebook' ? 'gap-1' : deviceType === 'desktop' ? 'gap-1.5' : 'gap-2',
-      padding: deviceType === 'notebook' ? 'p-2' : deviceType === 'desktop' ? 'p-3' : 'p-4',
-      margin: deviceType === 'notebook' ? 'space-y-3' : deviceType === 'desktop' ? 'space-y-4' : 'space-y-5',
-    };
-  };
+  const getSpacing = useCallback(() => ({
+    gap: deviceType === 'notebook' ? 'gap-1' : deviceType === 'desktop' ? 'gap-1.5' : 'gap-2',
+    padding: deviceType === 'notebook' ? 'p-2' : deviceType === 'desktop' ? 'p-3' : 'p-4',
+    margin: deviceType === 'notebook' ? 'space-y-3' : deviceType === 'desktop' ? 'space-y-4' : 'space-y-5',
+  }), [deviceType]);
 
   // Get form-specific responsive values
-  const getFormStyles = () => {
-    const deviceType = getDeviceType();
-    
-    return {
-      // Input sizing
-      inputSize: deviceType === 'notebook' ? 'input-sm' : 'input-md',
-      inputPadding: deviceType === 'notebook' ? 'px-2 py-1.5' : deviceType === 'desktop' ? 'px-3 py-2' : 'px-4 py-2.5',
-      
-      // Button sizing
-      buttonSize: deviceType === 'notebook' ? 'btn-sm' : 'btn-md',
-      
-      // Label sizing
-      labelSize: deviceType === 'notebook' ? 'text-xs' : 'text-sm',
-      
-      // Form spacing
-      formGap: deviceType === 'notebook' ? 'space-y-2' : deviceType === 'desktop' ? 'space-y-3' : 'space-y-4',
-      gridGap: deviceType === 'notebook' ? 'gap-2' : deviceType === 'desktop' ? 'gap-3' : 'gap-4',
-      
-      // Modal sizing
-      modalWidth: deviceType === 'notebook' ? 'max-w-md' : deviceType === 'desktop' ? 'max-w-lg' : 'max-w-xl',
-      modalPadding: deviceType === 'notebook' ? 'p-4' : deviceType === 'desktop' ? 'p-5' : 'p-6',
-      
-      // Textarea rows
-      textareaRows: deviceType === 'notebook' ? 2 : deviceType === 'desktop' ? 3 : 4,
-    };
-  };
+  const getFormStyles = useCallback(() => ({
+    inputSize: 'input',
+    inputPadding: deviceType === 'notebook' ? 'px-2 py-1.5' : deviceType === 'desktop' ? 'px-3 py-2' : 'px-4 py-2.5',
+    buttonSize: deviceType === 'notebook' ? 'btn-sm' : 'btn-md',
+    labelSize: deviceType === 'notebook' ? 'text-xs' : 'text-sm',
+    formGap: deviceType === 'notebook' ? 'space-y-2' : deviceType === 'desktop' ? 'space-y-3' : 'space-y-4',
+    gridGap: deviceType === 'notebook' ? 'gap-2' : deviceType === 'desktop' ? 'gap-3' : 'gap-4',
+    modalWidth: deviceType === 'notebook' ? 'max-w-md' : deviceType === 'desktop' ? 'max-w-lg' : 'max-w-xl',
+    modalPadding: deviceType === 'notebook' ? 'p-4' : deviceType === 'desktop' ? 'p-5' : 'p-6',
+    textareaRows: deviceType === 'notebook' ? 2 : deviceType === 'desktop' ? 3 : 4,
+  }), [deviceType]);
 
-  return {
-    screenSize,
-    deviceType: getDeviceType(),
+  return useMemo(() => ({
+    deviceType,
     getItemsPerPage,
     getSpacing,
     getFormStyles,
-    isNotebook: getDeviceType() === 'notebook',
-    isDesktop: getDeviceType() === 'desktop',
-    isLarge: getDeviceType() === 'large',
-  };
+    isNotebook: deviceType === 'notebook',
+    isDesktop: deviceType === 'desktop',
+    isLarge: deviceType === 'large',
+  }), [deviceType, getItemsPerPage, getSpacing, getFormStyles]);
 }
 
 export default useResponsive;

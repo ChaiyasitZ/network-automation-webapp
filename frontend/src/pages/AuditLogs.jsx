@@ -1,5 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
-import axios from 'axios';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import toast from 'react-hot-toast';
 import {
   ShieldCheck,
@@ -8,56 +7,41 @@ import {
   ChevronDown,
   ChevronRight,
   AlertTriangle,
-  CheckCircle2,
-  XCircle,
-  ShieldAlert
 } from 'lucide-react';
 import PageLoader from '../components/PageLoader';
-import ZoomControls from '../components/ZoomControls';
-
-const STATUS_BADGE = {
-  success: 'badge-success',
-  warning: 'badge-warning',
-  failed: 'badge-danger',
-  blocked: 'badge-warning'
-};
+import VirtualizedCodeViewer from '../components/VirtualizedCodeViewer';
+import { PageHeader, StatusBadge, DataTable } from '../components/ui';
+import { useAuditLogsQuery } from '../hooks/useApiQueries';
 
 function AuditLogs() {
-  const [logs, setLogs] = useState([]);
-  const [total, setTotal] = useState(0);
-  const [tableReady, setTableReady] = useState(true);
-  const [loading, setLoading] = useState(false);
-  const [initialLoad, setInitialLoad] = useState(true);
   const [statusFilter, setStatusFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [offset, setOffset] = useState(0);
   const [expandedRows, setExpandedRows] = useState({});
+  const [sortConfig, setSortConfig] = useState({ key: 'created_at', direction: 'desc' });
   const limit = 50;
 
-  const fetchAuditLogs = useCallback(async () => {
-    setLoading(true);
-    try {
-      const params = { limit, offset };
-      if (statusFilter !== 'all') {
-        params.status = statusFilter;
-      }
-
-      const response = await axios.get('/audit-logs', { params });
-      setLogs(response.data?.logs || []);
-      setTotal(response.data?.total ?? 0);
-      setTableReady(response.data?.tableReady !== false);
-    } catch (error) {
-      console.error('Error fetching audit logs:', error);
-      toast.error(error.response?.data?.message || 'Failed to load audit logs');
-    } finally {
-      setLoading(false);
-      setInitialLoad(false);
-    }
-  }, [limit, offset, statusFilter]);
+  const {
+    data,
+    isLoading,
+    isFetching,
+    isError,
+    error,
+    refetch,
+  } = useAuditLogsQuery({ status: statusFilter, limit, offset });
 
   useEffect(() => {
-    fetchAuditLogs();
-  }, [fetchAuditLogs]);
+    if (isError) {
+      console.error('Error fetching audit logs:', error);
+      toast.error(error?.response?.data?.message || 'Failed to load audit logs');
+    }
+  }, [isError, error]);
+
+  const logs = useMemo(() => data?.logs || [], [data?.logs]);
+  const total = data?.total ?? 0;
+  const tableReady = data?.tableReady !== false;
+  const initialLoad = isLoading;
+  const loading = isFetching;
 
   const filteredLogs = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -72,25 +56,152 @@ function AuditLogs() {
     ));
   }, [logs, searchQuery]);
 
-  const toggleExpand = (id) => {
+  const sortedLogs = useMemo(() => {
+    const items = [...filteredLogs];
+    const { key, direction } = sortConfig;
+    const multiplier = direction === 'asc' ? 1 : -1;
+
+    items.sort((a, b) => {
+      if (key === 'created_at') {
+        const tA = a.created_at ? new Date(a.created_at).getTime() : 0;
+        const tB = b.created_at ? new Date(b.created_at).getTime() : 0;
+        return (tA - tB) * multiplier;
+      }
+      const valA =
+        key === 'device_name'
+          ? (a.device_name || a.device_ip || '')
+          : (a[key] || '');
+      const valB =
+        key === 'device_name'
+          ? (b.device_name || b.device_ip || '')
+          : (b[key] || '');
+      return String(valA).localeCompare(String(valB)) * multiplier;
+    });
+
+    return items;
+  }, [filteredLogs, sortConfig]);
+
+  const handleSort = useCallback((key) => {
+    setSortConfig((prev) =>
+      prev.key === key
+        ? { key, direction: prev.direction === 'asc' ? 'desc' : 'asc' }
+        : { key, direction: 'asc' }
+    );
+  }, []);
+
+  const toggleExpand = useCallback((id) => {
     setExpandedRows((prev) => ({
       ...prev,
-      [id]: !prev[id]
+      [id]: !prev[id],
     }));
-  };
+  }, []);
 
-  const renderStatusIcon = (status) => {
-    if (status === 'success') {
-      return <CheckCircle2 className="h-4 w-4 text-green-600 dark:text-green-400 shrink-0" />;
-    }
-    if (status === 'warning') {
-      return <AlertTriangle className="h-4 w-4 text-yellow-600 dark:text-yellow-400 shrink-0" />;
-    }
-    if (status === 'blocked') {
-      return <ShieldAlert className="h-4 w-4 text-yellow-600 dark:text-yellow-400 shrink-0" />;
-    }
-    return <XCircle className="h-4 w-4 text-red-600 dark:text-red-400 shrink-0" />;
-  };
+  const columns = useMemo(
+    () => [
+      {
+        key: 'expand',
+        header: '',
+        headerClassName: 'w-10',
+        className: 'w-10 align-top',
+        render: (log) => {
+          const isExpanded = Boolean(expandedRows[log.id]);
+          return (
+            <button
+              type="button"
+              onClick={() => toggleExpand(log.id)}
+              aria-label={isExpanded ? 'Collapse details' : 'Expand details'}
+              aria-expanded={isExpanded}
+              className="p-1 text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 rounded focus:outline-none focus:ring-2 focus:ring-blue-500"
+            >
+              {isExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+            </button>
+          );
+        },
+      },
+      {
+        key: 'created_at',
+        header: 'Time',
+        sortable: true,
+        className: 'whitespace-nowrap text-xs text-gray-500 dark:text-gray-400 tabular-nums align-top',
+        render: (log) => (log.created_at ? new Date(log.created_at).toLocaleString() : '-'),
+      },
+      {
+        key: 'action',
+        header: 'Action & Summary',
+        sortable: true,
+        className: 'min-w-[240px] max-w-md align-top',
+        render: (log) => (
+          <div className="min-w-0">
+            <div className="font-mono text-xs font-semibold text-gray-900 dark:text-white">
+              {log.action}
+            </div>
+            {log.summary && (
+              <p className="mt-0.5 text-xs text-gray-600 dark:text-gray-300 break-words">
+                {log.summary}
+              </p>
+            )}
+          </div>
+        ),
+      },
+      {
+        key: 'status',
+        header: 'Status',
+        sortable: true,
+        className: 'whitespace-nowrap align-top',
+        render: (log) => <StatusBadge status={log.status} size="sm" dot />,
+      },
+      {
+        key: 'device_name',
+        header: 'Device',
+        sortable: true,
+        className: 'whitespace-nowrap text-xs align-top',
+        render: (log) =>
+          log.device_name || log.device_ip ? (
+            <span className="text-gray-700 dark:text-gray-300 bg-gray-100 dark:bg-gray-700 px-2 py-0.5 rounded font-mono">
+              {log.device_name || log.device_ip}
+              {log.device_name && log.device_ip ? ` (${log.device_ip})` : ''}
+            </span>
+          ) : (
+            <span className="text-gray-400">-</span>
+          ),
+      },
+      {
+        key: 'ip_address',
+        header: 'Client IP',
+        sortable: true,
+        align: 'right',
+        className: 'whitespace-nowrap font-mono text-xs text-gray-500 dark:text-gray-400 tabular-nums align-top',
+        render: (log) => log.ip_address || '-',
+      },
+    ],
+    [expandedRows, toggleExpand]
+  );
+
+  const renderExpandedRow = useCallback((log) => (
+    <div className="ml-6 pl-4 border-l-2 border-gray-200 dark:border-gray-700 space-y-2 text-xs">
+      <div className="flex flex-wrap gap-x-4 gap-y-1 text-gray-600 dark:text-gray-400">
+        <span>
+          <span className="font-medium">Resource:</span>{' '}
+          <span className="font-mono">{log.resource_type || '-'}</span>
+          {log.resource_id ? ` (${log.resource_id})` : ''}
+        </span>
+        {log.request_id && (
+          <span>
+            <span className="font-medium">Request ID:</span>{' '}
+            <span className="font-mono">{log.request_id}</span>
+          </span>
+        )}
+      </div>
+      {log.details && Object.keys(log.details).length > 0 && (
+        <VirtualizedCodeViewer
+          text={JSON.stringify(log.details, null, 2)}
+          syntaxHighlight={false}
+          maxHeight={260}
+          copyLabel="Copy JSON"
+        />
+      )}
+    </div>
+  ), []);
 
   if (initialLoad) {
     return <PageLoader message="Loading audit logs..." />;
@@ -99,30 +210,23 @@ function AuditLogs() {
   return (
     <div className="space-y-4">
       {/* Header */}
-      <div className="flex flex-wrap justify-between items-center gap-3">
-        <div>
-          <h1 className="text-2xl font-bold text-gray-900 dark:text-white flex items-center gap-2">
-            <div className="p-1.5 bg-indigo-100 dark:bg-indigo-900/50 rounded-lg">
-              <ShieldCheck className="h-6 w-6 text-indigo-600 dark:text-indigo-400" />
-            </div>
-            Audit Logs
-          </h1>
-          <p className="mt-1 text-sm text-gray-600 dark:text-gray-400">
-            Immutable record of device actions, configuration deployments, rollbacks, and auth events
-          </p>
-        </div>
-        <div className="flex items-center gap-3">
-          <ZoomControls />
+      <PageHeader
+        title="Audit Logs"
+        subtitle="Immutable record of device actions, configuration deployments, rollbacks, and auth events"
+        icon={ShieldCheck}
+        iconColor="indigo"
+        actions={
           <button
-            onClick={fetchAuditLogs}
+            type="button"
+            onClick={() => refetch()}
             disabled={loading}
             className="btn btn-secondary btn-md"
           >
             <RefreshCw className={`h-4 w-4 mr-2 ${loading ? 'animate-spin' : ''}`} />
             Refresh
           </button>
-        </div>
-      </div>
+        }
+      />
 
       {/* Migration Banner when audit_logs table is not yet created */}
       {!tableReady && (
@@ -152,7 +256,7 @@ function AuditLogs() {
                 }}
                 className={`px-3 py-1.5 rounded-lg text-xs font-medium capitalize transition-colors ${
                   statusFilter === status
-                    ? 'bg-primary-600 text-white'
+                    ? 'bg-blue-600 text-white'
                     : 'bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600'
                 }`}
               >
@@ -168,15 +272,24 @@ function AuditLogs() {
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Filter action, device, summary..."
-              className="form-input pl-9 text-sm w-full"
+              className="input pl-9 text-sm w-full"
             />
           </div>
         </div>
       </div>
 
-      {/* Logs List */}
-      <div className="card overflow-hidden">
-        {filteredLogs.length === 0 ? (
+      {/* Audit Logs DataTable */}
+      <DataTable
+        columns={columns}
+        data={sortedLogs}
+        rowKey="id"
+        loading={loading && logs.length === 0}
+        sortConfig={sortConfig}
+        onSort={handleSort}
+        expandedRowIds={expandedRows}
+        renderExpandedRow={renderExpandedRow}
+        dense
+        emptyState={
           <div className="p-8 text-center text-gray-500 dark:text-gray-400">
             <ShieldCheck className="h-10 w-10 mx-auto mb-2 opacity-40" />
             <p className="text-sm font-medium">No audit events found</p>
@@ -186,85 +299,12 @@ function AuditLogs() {
                 : 'Initialize the audit_logs table in Supabase to start recording events.'}
             </p>
           </div>
-        ) : (
-          <div className="divide-y divide-gray-200 dark:divide-gray-700">
-            {filteredLogs.map((log) => {
-              const isExpanded = !!expandedRows[log.id];
-              return (
-                <div key={log.id} className="p-4 hover:bg-gray-50 dark:hover:bg-gray-800/50 transition-colors">
-                  <div className="flex items-start justify-between gap-3">
-                    <button
-                      type="button"
-                      onClick={() => toggleExpand(log.id)}
-                      className="flex items-start gap-3 text-left flex-1 min-w-0"
-                    >
-                      <span className="mt-0.5 text-gray-400">
-                        {isExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
-                      </span>
-                      {renderStatusIcon(log.status)}
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-mono text-xs font-semibold text-gray-900 dark:text-white">
-                            {log.action}
-                          </span>
-                          <span className={`badge ${STATUS_BADGE[log.status] || 'badge-info'} text-xs capitalize`}>
-                            {log.status}
-                          </span>
-                          {(log.device_name || log.device_ip) && (
-                            <span className="text-xs text-gray-600 dark:text-gray-300 bg-gray-100 dark:bg-gray-700 px-2 py-0.5 rounded">
-                              {log.device_name || log.device_ip}
-                              {log.device_name && log.device_ip ? ` (${log.device_ip})` : ''}
-                            </span>
-                          )}
-                        </div>
-                        {log.summary && (
-                          <p className="mt-1 text-sm text-gray-700 dark:text-gray-300 break-words">
-                            {log.summary}
-                          </p>
-                        )}
-                      </div>
-                    </button>
-
-                    <div className="text-right shrink-0 text-xs text-gray-500 dark:text-gray-400">
-                      <div>{log.created_at ? new Date(log.created_at).toLocaleString() : '-'}</div>
-                      {log.ip_address && (
-                        <div className="font-mono mt-0.5">{log.ip_address}</div>
-                      )}
-                    </div>
-                  </div>
-
-                  {isExpanded && (
-                    <div className="mt-3 ml-7 pl-4 border-l-2 border-gray-200 dark:border-gray-700 space-y-2 text-xs">
-                      <div className="flex flex-wrap gap-x-4 gap-y-1 text-gray-600 dark:text-gray-400">
-                        <span>
-                          <span className="font-medium">Resource:</span>{' '}
-                          <span className="font-mono">{log.resource_type || '-'}</span>
-                          {log.resource_id ? ` (${log.resource_id})` : ''}
-                        </span>
-                        {log.request_id && (
-                          <span>
-                            <span className="font-medium">Request ID:</span>{' '}
-                            <span className="font-mono">{log.request_id}</span>
-                          </span>
-                        )}
-                      </div>
-                      {log.details && Object.keys(log.details).length > 0 && (
-                        <pre className="bg-gray-900 text-gray-200 rounded p-3 overflow-x-auto font-mono text-xs">
-                          {JSON.stringify(log.details, null, 2)}
-                        </pre>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
+        }
+      />
 
       {/* Pagination Controls */}
       {total > limit && (
-        <div className="flex items-center justify-between text-xs text-gray-600 dark:text-gray-400 px-1">
+        <div className="flex items-center justify-between text-xs text-gray-600 dark:text-gray-400 px-1 tabular-nums">
           <span>
             Showing {offset + 1}–{Math.min(offset + logs.length, total)} of {total}
           </span>

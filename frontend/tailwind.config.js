@@ -10,7 +10,8 @@ export default {
   theme: {
     extend: {
       fontFamily: {
-        sans: ['Inter', 'system-ui', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'Roboto', 'sans-serif'],
+        sans: ['Inter', 'IBM Plex Sans Thai', 'system-ui', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'Roboto', 'sans-serif'],
+        mono: ['JetBrains Mono', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'Monaco', 'Consolas', 'monospace'],
       },
       fontSize: {
         'xs': ['0.8125rem', { lineHeight: '1.5' }],   // 13px
@@ -68,9 +69,9 @@ export default {
           '100%': { opacity: '0', transform: 'translateY(-4px)' },
         },
         progress: {
-          '0%': { width: '0%', marginLeft: '0%' },
-          '50%': { width: '60%', marginLeft: '20%' },
-          '100%': { width: '0%', marginLeft: '100%' },
+          '0%': { transform: 'translateX(-100%) scaleX(0.4)' },
+          '50%': { transform: 'translateX(30%) scaleX(0.7)' },
+          '100%': { transform: 'translateX(220%) scaleX(0.4)' },
         },
       },
       boxShadow: {

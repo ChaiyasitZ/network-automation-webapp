@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 import axios from 'axios';
 
 const AuthContext = createContext(null);
@@ -12,12 +12,12 @@ export const useAuth = () => {
   return context;
 };
 
+const getToken = () => localStorage.getItem('authToken');
+const getRefreshToken = () => localStorage.getItem('refreshToken');
+
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
-
-  const getToken = () => localStorage.getItem('authToken');
-  const getRefreshToken = () => localStorage.getItem('refreshToken');
 
   const setAuthHeader = useCallback((token) => {
     if (!axios.defaults.headers) {
@@ -101,12 +101,12 @@ export const AuthProvider = ({ children }) => {
     return null;
   }, [setAuthHeader, refreshAccessToken, logout]);
 
-  const loginWithGoogle = () => {
+  const loginWithGoogle = useCallback(() => {
     const apiBaseUrl = axios.defaults.baseURL || 'http://localhost:3001/api';
     window.location.href = `${apiBaseUrl}/auth/google`;
-  };
+  }, []);
 
-  const handleAuthCallback = async (token, refreshToken) => {
+  const handleAuthCallback = useCallback(async (token, refreshToken) => {
     if (token) {
       localStorage.setItem('authToken', token);
       if (refreshToken) {
@@ -124,16 +124,16 @@ export const AuthProvider = ({ children }) => {
       return !!getToken();
     }
     return false;
-  };
+  }, [fetchUser, setAuthHeader]);
 
-  const updatePreferences = async (preferences) => {
+  const updatePreferences = useCallback(async (preferences) => {
     const response = await axios.put('/auth/preferences', preferences);
     if (response.data.success) {
       setUser(response.data.user);
       return response.data.user;
     }
     return null;
-  };
+  }, []);
 
   const isAuthenticated = !!user;
   const isAdmin = user?.role === 'admin';
@@ -178,7 +178,7 @@ export const AuthProvider = ({ children }) => {
     };
   }, [refreshAccessToken]);
 
-  const value = {
+  const value = useMemo(() => ({
     user,
     loading,
     error: null,
@@ -190,7 +190,7 @@ export const AuthProvider = ({ children }) => {
     fetchUser,
     updatePreferences,
     getToken
-  };
+  }), [user, loading, isAuthenticated, isAdmin, loginWithGoogle, handleAuthCallback, logout, fetchUser, updatePreferences]);
 
   return (
     <AuthContext.Provider value={value}>

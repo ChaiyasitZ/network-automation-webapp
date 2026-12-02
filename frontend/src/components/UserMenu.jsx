@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { 
@@ -10,6 +11,7 @@ import {
 } from 'lucide-react';
 
 function UserMenu({ collapsed = false }) {
+  const navigate = useNavigate();
   const { user, logout, isAuthenticated } = useAuth();
   const { isDark, toggleTheme } = useTheme();
   const [isOpen, setIsOpen] = useState(false);
@@ -33,7 +35,7 @@ function UserMenu({ collapsed = false }) {
   const handleLogout = async () => {
     setIsOpen(false);
     await logout();
-    window.location.href = '/login';
+    navigate('/login', { replace: true });
   };
 
   const getInitials = (name) => {
@@ -90,13 +92,13 @@ function UserMenu({ collapsed = false }) {
       {isOpen && (
         <div className={`absolute ${collapsed ? 'left-full ml-2' : 'left-0 right-0'} bottom-full mb-2 bg-white dark:bg-gray-800 rounded-2xl shadow-xl border border-gray-200 dark:border-gray-700 overflow-hidden z-50 min-w-max`}>
           {/* User Info Header */}
-          <div className="p-4 bg-gradient-to-r from-gray-50 to-gray-100 dark:from-gray-800 dark:to-gray-750">
+          <div className="p-4 bg-gradient-to-r from-gray-50 to-gray-100 dark:from-gray-800 dark:to-gray-700">
             <div className="flex items-center gap-3">
               {user.picture ? (
                 <img
                   src={user.picture}
                   alt={user.name}
-                  className="w-12 h-12 rounded-full object-cover ring-3 ring-white dark:ring-gray-700 shadow-md"
+                  className="w-12 h-12 rounded-full object-cover ring-2 ring-white dark:ring-gray-700 shadow-md"
                   referrerPolicy="no-referrer"
                 />
               ) : (

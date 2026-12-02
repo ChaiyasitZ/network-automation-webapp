@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { createPortal } from 'react-dom';
+import { Dialog, DialogBackdrop, DialogPanel } from '@headlessui/react';
 import { 
   CheckCircleIcon, 
   XCircleIcon,
@@ -95,17 +95,22 @@ function BackupCreationModal({
   const isComplete = currentStep === 'complete';
   const isError = currentStep === 'error';
 
-  return createPortal(
-    <div className="fixed inset-0 z-50 overflow-y-auto">
+  return (
+    <Dialog
+      open={isOpen}
+      onClose={() => {
+        if (isComplete || isError) {
+          onClose();
+        }
+      }}
+      className="relative z-50"
+    >
       {/* Backdrop */}
-      <div 
-        className="fixed inset-0 bg-black/50 backdrop-blur-sm transition-opacity"
-        onClick={isComplete || isError ? onClose : undefined}
-      ></div>
+      <DialogBackdrop className="fixed inset-0 bg-black/50 backdrop-blur-sm transition-opacity" />
       
       {/* Modal Container */}
-      <div className="fixed inset-0 flex items-center justify-center p-4 pointer-events-none">
-        <div className="bg-white dark:bg-gray-800 rounded-xl shadow-2xl max-w-md w-full pointer-events-auto animate-fade-in">
+      <div className="fixed inset-0 overflow-y-auto flex items-center justify-center p-4">
+        <DialogPanel className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl shadow-2xl max-w-md w-full animate-fade-in">
           {/* Header */}
           <div className="px-6 py-4 border-b border-gray-100 dark:border-gray-700">
             <div className="flex items-center justify-between">
@@ -246,10 +251,9 @@ function BackupCreationModal({
               )}
             </div>
           </div>
-        </div>
+        </DialogPanel>
       </div>
-    </div>,
-    document.body
+    </Dialog>
   );
 }
 

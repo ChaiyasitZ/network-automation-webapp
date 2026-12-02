@@ -9,6 +9,16 @@ export default defineConfig({
     chunkSizeWarningLimit: 600,
     outDir: 'dist',
     assetsDir: 'assets',
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          'vendor-react': ['react', 'react-dom', 'react-router-dom'],
+          'vendor-tanstack': ['@tanstack/react-query', '@tanstack/react-virtual'],
+          'vendor-ui': ['@headlessui/react', 'lucide-react', 'react-hot-toast'],
+          'vendor-http': ['axios'],
+        },
+      },
+    },
   },
   test: {
     globals: true,

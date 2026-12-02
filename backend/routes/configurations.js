@@ -55,6 +55,7 @@ const generateConfigSchema = Joi.object({
 const applyConfigSchema = Joi.object({
   configuration_id: Joi.string().required(),
   skip_backup: Joi.boolean().default(false),
+  override_config: Joi.string().allow('', null).max(200000).optional(),
 });
 
 async function createPreChangeAutoBackup(device, userId, configuration, req) {
@@ -720,6 +721,81 @@ router.post('/rate', async (req, res) => {
   }
 });
 
+// PUT /api/configurations/:id - Persist user edits to a generated (not-yet-deployed) configuration
+router.put('/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!isValidUuid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid configuration ID format',
+      });
+    }
+
+    const rawConfig = req.body?.generated_config;
+    const trimmedConfig = typeof rawConfig === 'string' ? rawConfig.trim() : '';
+    if (!trimmedConfig || trimmedConfig.length > 200000) {
+      return res.status(400).json({
+        success: false,
+        message: 'Configuration content must be between 1 and 200,000 characters',
+      });
+    }
+
+    const configuration = await ConfigurationHistory.findOneByUser(id, req.userId, {
+      status: 'generated',
+    });
+
+    if (!configuration) {
+      return res.status(404).json({
+        success: false,
+        message: 'Generated configuration not found or already deployed',
+      });
+    }
+
+    const device = await Device.findOneByUser(configuration.device_id, req.userId);
+    const safety = evaluateConfigSafety(trimmedConfig, device || {});
+
+    const updated = await ConfigurationHistory.updateById(configuration.id, {
+      generated_config: trimmedConfig,
+      deployment_config: trimmedConfig,
+    });
+
+    invalidateConfigCaches(req.userId);
+
+    await AuditLog.record({
+      userId: req.userId,
+      deviceId: device?.id || configuration.device_id,
+      action: 'config.edit',
+      resourceType: 'configuration',
+      resourceId: configuration.id,
+      status: safety.allowed ? 'success' : 'warning',
+      summary: `Edited generated configuration for ${device?.name || 'device'}`,
+      details: {
+        device_name: device?.name || null,
+        device_ip: device?.ip_address || null,
+        line_count: trimmedConfig.split('\n').length,
+        safety_allowed: safety.allowed,
+      },
+      ipAddress: getClientIp(req),
+      requestId: req.requestId,
+    });
+
+    res.json({
+      success: true,
+      message: 'Configuration updated successfully',
+      configuration: updated,
+      safety,
+    });
+  } catch (error) {
+    console.error('❌ Error updating configuration:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Failed to update configuration',
+      error: error.message,
+    });
+  }
+});
+
 // POST /api/configurations/:id/verify-interfaces - Verify interface names against live device
 router.post('/:id/verify-interfaces', async (req, res) => {
   try {
@@ -741,7 +817,11 @@ router.post('/:id/verify-interfaces', async (req, res) => {
       return res.status(404).json({ success: false, message: 'Device not found' });
     }
 
-    const configText = configuration.deployment_config || configuration.generated_config || '';
+    const configText =
+      (typeof req.body?.override_config === 'string' && req.body.override_config.trim()) ||
+      configuration.deployment_config ||
+      configuration.generated_config ||
+      '';
     const configInterfaces = extractInterfaceReferences(configText);
 
     if (configInterfaces.length === 0) {
@@ -947,7 +1027,7 @@ router.post('/apply', async (req, res) => {
       });
     }
 
-    const { configuration_id, skip_backup = false } = value;
+    const { configuration_id, skip_backup = false, override_config } = value;
     if (!isValidUuid(configuration_id)) {
       return res.status(400).json({
         success: false,
@@ -974,7 +1054,17 @@ router.post('/apply', async (req, res) => {
       });
     }
 
-    const configToApply = configuration.deployment_config || configuration.generated_config;
+    const trimmedOverride =
+      typeof override_config === 'string' && override_config.trim() ? override_config.trim() : '';
+    const configToApply =
+      trimmedOverride || configuration.deployment_config || configuration.generated_config;
+
+    if (trimmedOverride) {
+      await ConfigurationHistory.updateById(configuration.id, {
+        generated_config: trimmedOverride,
+        deployment_config: trimmedOverride,
+      });
+    }
     const safety = evaluateConfigSafety(configToApply, device);
     if (!safety.allowed) {
       await AuditLog.record({

@@ -1,5 +1,5 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
-import axios from 'axios';
+import { useMemo, useCallback } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { 
   ServerIcon, 
   CogIcon, 
@@ -9,158 +9,79 @@ import {
   ActivityIcon,
   LayoutDashboardIcon,
   RefreshCwIcon,
-  ArchiveIcon,
-  TrendingUpIcon
+  ArchiveIcon
 } from 'lucide-react';
 import DeviceIcon from '../components/DeviceIcon';
-import PageLoader from '../components/PageLoader';
-import ZoomControls from '../components/ZoomControls';
+import { PageHeader, StatusBadge } from '../components/ui';
 import { useResponsive } from '../hooks/useResponsive';
+import {
+  useDevicesQuery,
+  useDeviceStatsQuery,
+  useConfigurationHistoryQuery,
+  useBackupsQuery,
+} from '../hooks/useApiQueries';
 
 function Dashboard() {
+  const navigate = useNavigate();
   const { getItemsPerPage, getSpacing } = useResponsive();
   const maxDevices = getItemsPerPage('dashboard');
   const spacing = getSpacing();
-  
-  const [stats, setStats] = useState({
-    totalDevices: 0,
-    activeDevices: 0,
-    inactiveDevices: 0,
-    maintenanceDevices: 0,
-    totalConfigurations: 0,
-    deployedConfigurations: 0,
-    recentConfigurations: [],
-    routers: 0,
-    switches: 0
-  });
-  const [backupStats, setBackupStats] = useState({
-    totalBackups: 0,
-    manualBackups: 0,
-    restorePoints: 0
-  });
-  const [, setAnalytics] = useState({
-    avgExecutionTime: 0,
-    successRate: 0,
-    totalGenerations: 0
-  });
-  const [devices, setDevices] = useState([]);
 
-  const [loading, setLoading] = useState(false);
-  const [initialLoad, setInitialLoad] = useState(true);
-  
-  // AbortController ref for request cancellation
-  const abortControllerRef = useRef(null);
+  const devicesQuery = useDevicesQuery();
+  const deviceStatsQuery = useDeviceStatsQuery();
+  const historyQuery = useConfigurationHistoryQuery({ limit: 5 });
+  const backupsQuery = useBackupsQuery({ limit: 100 });
 
-  const fetchDashboardData = useCallback(async () => {
-    // Cancel any previous pending request
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-    }
-    abortControllerRef.current = new AbortController();
-    const signal = abortControllerRef.current.signal;
-    
-    try {
-      // Fetch all data in parallel — health check included in the batch
-      // instead of blocking sequentially before data calls
-      const [
-        healthResponse,
-        devicesResponse, 
-        deviceStatsResponse,
-        configurationsResponse, 
-        backupsResponse,
-        analyticsResponse
-      ] = await Promise.all([
-        axios.get('/health', { signal }).catch(() => null),
-        axios.get('/devices', { signal }),
-        axios.get('/devices/stats/summary', { signal }).catch(() => ({ data: { stats: {} } })),
-        axios.get('/configurations/history?limit=5', { signal }),
-        axios.get('/backups?limit=100', { signal }).catch(() => ({ data: { backups: [], pagination: { total: 0 } } })),
-        axios.get('/configurations/analytics?days=7', { signal }).catch(() => ({ data: { analytics: {} } }))
-      ]);
-      
-      if (!healthResponse?.data?.success) {
-        // Backend might be unhealthy but data calls may have succeeded
-        console.warn('Health check failed, using fetched data if available');
-      }
+  const devices = useMemo(() => devicesQuery.data || [], [devicesQuery.data]);
 
-      const devicesData = devicesResponse.data.devices || [];
-      const deviceStats = deviceStatsResponse.data.stats || {};
-      const configurations = configurationsResponse.data.configurations || [];
-      const totalConfigs = configurationsResponse.data.total || 0;
-      const backups = backupsResponse.data.backups || [];
-      const totalBackups = backupsResponse.data.pagination?.total || backups.length;
-      const analyticsData = analyticsResponse.data.analytics || {};
+  const stats = useMemo(() => {
+    const deviceStats = deviceStatsQuery.data || {};
+    const configurations = historyQuery.data?.configurations || [];
+    const totalConfigs = historyQuery.data?.total || 0;
+    const deployedCount = configurations.filter(c => c.status === 'deployed').length;
 
-      setDevices(devicesData);
-      
-      // Calculate deployed configurations
-      const deployedCount = configurations.filter(c => c.status === 'deployed').length;
-      
-      setStats({
-        totalDevices: deviceStats.total_devices || devicesData.length,
-        activeDevices: deviceStats.active_devices || devicesData.filter(d => d.status === 'active').length,
-        inactiveDevices: deviceStats.inactive_devices || devicesData.filter(d => d.status === 'inactive').length,
-        maintenanceDevices: deviceStats.maintenance_devices || devicesData.filter(d => d.status === 'maintenance').length,
-        totalConfigurations: totalConfigs,
-        deployedConfigurations: deployedCount,
-        recentConfigurations: configurations,
-        routers: deviceStats.routers || devicesData.filter(d => d.type === 'router').length,
-        switches: deviceStats.switches || devicesData.filter(d => d.type === 'switch').length
-      });
-
-      // Calculate backup stats
-      const manualCount = backups.filter(b => b.backup_type === 'manual').length;
-      const restorePointCount = backups.filter(b => b.is_restore_point).length;
-
-      setBackupStats({
-        totalBackups,
-        manualBackups: manualCount,
-        restorePoints: restorePointCount
-      });
-
-      // Set analytics
-      const perf = analyticsData.performance || {};
-      const successRate = perf.total_generations > 0 
-        ? Math.round((perf.successful_applications / perf.total_generations) * 100) 
-        : 0;
-
-      setAnalytics({
-        avgExecutionTime: Math.round(perf.avg_execution_time || 0),
-        successRate,
-        totalGenerations: perf.total_generations || 0
-      });
-
-    } catch (error) {
-      // Ignore cancelled request errors
-      if (axios.isCancel(error) || error?.name === 'CanceledError') {
-        return;
-      }
-      console.error('Error fetching dashboard data:', error);
-    } finally {
-      setLoading(false);
-      setInitialLoad(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchDashboardData();
-
-    return () => {
-      if (abortControllerRef.current) {
-        abortControllerRef.current.abort();
-      }
+    return {
+      totalDevices: deviceStats.total_devices || devices.length,
+      activeDevices: deviceStats.active_devices || devices.filter(d => d.status === 'active').length,
+      inactiveDevices: deviceStats.inactive_devices || devices.filter(d => d.status === 'inactive').length,
+      maintenanceDevices: deviceStats.maintenance_devices || devices.filter(d => d.status === 'maintenance').length,
+      totalConfigurations: totalConfigs,
+      deployedConfigurations: deployedCount,
+      recentConfigurations: configurations,
+      routers: deviceStats.routers || devices.filter(d => d.type === 'router').length,
+      switches: deviceStats.switches || devices.filter(d => d.type === 'switch').length
     };
-  }, [fetchDashboardData]);
+  }, [deviceStatsQuery.data, devices, historyQuery.data]);
 
-  const getStatusBadge = (status) => {
-    const styles = {
-      generated: 'badge-info',
-      deployed: 'badge-success',
-      failed: 'badge-danger',
-      rolled_back: 'badge-warning'
+  const backupStats = useMemo(() => {
+    const backups = backupsQuery.data?.backups || [];
+    const totalBackups = backupsQuery.data?.total ?? backups.length;
+    return {
+      totalBackups,
+      manualBackups: backups.filter(b => b.backup_type === 'manual').length,
+      restorePoints: backups.filter(b => b.is_restore_point).length
     };
-    return styles[status] || 'badge-info';
-  };
+  }, [backupsQuery.data]);
+
+  const initialLoad =
+    devicesQuery.isLoading ||
+    historyQuery.isLoading ||
+    backupsQuery.isLoading;
+
+  const loading =
+    devicesQuery.isFetching ||
+    deviceStatsQuery.isFetching ||
+    historyQuery.isFetching ||
+    backupsQuery.isFetching;
+
+  const fetchDashboardData = useCallback(() => {
+    return Promise.all([
+      devicesQuery.refetch(),
+      deviceStatsQuery.refetch(),
+      historyQuery.refetch(),
+      backupsQuery.refetch(),
+    ]);
+  }, [devicesQuery, deviceStatsQuery, historyQuery, backupsQuery]);
 
   const getStatusIcon = (status) => {
     switch (status) {
@@ -173,28 +94,56 @@ function Dashboard() {
     }
   };
 
-  if (loading && initialLoad) {
-    return <PageLoader message="Loading dashboard..." />;
+  if (initialLoad) {
+    return (
+      <div className="space-y-4">
+        <div className="flex justify-between items-center">
+          <div className="space-y-2">
+            <div className="skeleton h-8 w-44" />
+            <div className="skeleton-text-sm w-64" />
+          </div>
+          <div className="skeleton h-9 w-24" />
+        </div>
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          {[1, 2, 3, 4].map((idx) => (
+            <div key={idx} className="stat-card py-3 space-y-2">
+              <div className="skeleton-text-sm w-24" />
+              <div className="skeleton h-7 w-16" />
+              <div className="skeleton-text-sm w-32" />
+            </div>
+          ))}
+        </div>
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div className="lg:col-span-2 card p-4 space-y-3">
+            <div className="skeleton h-5 w-32" />
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+              {[1, 2, 3, 4].map((idx) => (
+                <div key={idx} className="skeleton h-24 rounded-xl" />
+              ))}
+            </div>
+          </div>
+          <div className="card p-4 space-y-2">
+            <div className="skeleton h-5 w-28" />
+            <div className="skeleton h-10 rounded-lg" />
+            <div className="skeleton h-10 rounded-lg" />
+            <div className="skeleton h-10 rounded-lg" />
+          </div>
+        </div>
+      </div>
+    );
   }
 
   return (
     <div className="space-y-4">
       {/* Header */}
-      <div className="flex justify-between items-center">
-        <div>
-          <h1 className="text-2xl font-bold text-gray-900 dark:text-white flex items-center gap-2">
-            <div className="p-1.5 bg-blue-100 dark:bg-blue-900/50 rounded-lg">
-              <LayoutDashboardIcon className="h-6 w-6 text-blue-600 dark:text-blue-400" />
-            </div>
-            Dashboard
-          </h1>
-          <p className="mt-1 text-sm text-gray-600 dark:text-gray-400">
-            Overview of your Network Management Platform
-          </p>
-        </div>
-        <div className="flex items-center space-x-3">
-          <ZoomControls />
+      <PageHeader
+        title="Dashboard"
+        subtitle="Overview of your Network Management Platform"
+        icon={LayoutDashboardIcon}
+        iconColor="blue"
+        actions={
           <button
+            type="button"
             onClick={fetchDashboardData}
             className="btn btn-secondary btn-sm"
             disabled={loading}
@@ -202,8 +151,8 @@ function Dashboard() {
             <RefreshCwIcon className={`h-4 w-4 mr-1.5 ${loading ? 'animate-spin' : ''}`} />
             Refresh
           </button>
-        </div>
-      </div>
+        }
+      />
 
       {/* Stats Cards - Row 1: Core Stats */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -211,8 +160,8 @@ function Dashboard() {
           <div className="flex items-center justify-between">
             <div>
               <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Total Devices</p>
-              <p className="text-xl font-bold text-gray-900 dark:text-white">{stats.totalDevices}</p>
-              <p className="text-xs text-gray-500 dark:text-gray-400">{stats.routers} routers • {stats.switches} switches</p>
+              <p className="text-xl font-bold text-gray-900 dark:text-white tabular-nums">{stats.totalDevices}</p>
+              <p className="text-xs text-gray-500 dark:text-gray-400 tabular-nums">{stats.routers} routers • {stats.switches} switches</p>
             </div>
             <div className="stat-icon-blue">
               <ServerIcon className="h-5 w-5" />
@@ -224,8 +173,8 @@ function Dashboard() {
           <div className="flex items-center justify-between">
             <div>
               <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Device Status</p>
-              <p className="text-xl font-bold text-green-600 dark:text-green-400">{stats.activeDevices} Active</p>
-              <p className="text-xs text-gray-500 dark:text-gray-400">
+              <p className="text-xl font-bold text-green-600 dark:text-green-400 tabular-nums">{stats.activeDevices} Active</p>
+              <p className="text-xs text-gray-500 dark:text-gray-400 tabular-nums">
                 {stats.inactiveDevices > 0 ? `${stats.inactiveDevices} inactive` : 'All online'}
               </p>
             </div>
@@ -239,7 +188,7 @@ function Dashboard() {
           <div className="flex items-center justify-between">
             <div>
               <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Configurations</p>
-              <p className="text-xl font-bold text-gray-900 dark:text-white">{stats.totalConfigurations}</p>
+              <p className="text-xl font-bold text-gray-900 dark:text-white tabular-nums">{stats.totalConfigurations}</p>
             </div>
             <div className="stat-icon-purple">
               <CogIcon className="h-5 w-5" />
@@ -251,8 +200,8 @@ function Dashboard() {
           <div className="flex items-center justify-between">
             <div>
               <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Backups</p>
-              <p className="text-xl font-bold text-gray-900 dark:text-white">{backupStats.totalBackups}</p>
-              <p className="text-xs text-gray-500 dark:text-gray-400">{backupStats.restorePoints} restore points</p>
+              <p className="text-xl font-bold text-gray-900 dark:text-white tabular-nums">{backupStats.totalBackups}</p>
+              <p className="text-xs text-gray-500 dark:text-gray-400 tabular-nums">{backupStats.restorePoints} restore points</p>
             </div>
             <div className="stat-icon-orange">
               <ArchiveIcon className="h-5 w-5" />
@@ -285,9 +234,12 @@ function Dashboard() {
             ) : (
               <div className={`grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 ${spacing.gap}`}>
                 {devices.slice(0, maxDevices).map((device) => (
-                  <div 
-                    key={device.id} 
-                    className={`relative p-3 rounded-xl border-2 transition-all hover:shadow-md cursor-pointer ${
+                  <button
+                    type="button"
+                    key={device.id}
+                    onClick={() => navigate(`/devices?search=${encodeURIComponent(device.name)}`)}
+                    title={`Inspect ${device.name} (${device.ip_address})`}
+                    className={`relative w-full p-3 rounded-xl border-2 text-center transition-colors hover:shadow-md focus:outline-none focus:ring-2 focus:ring-blue-500 ${
                       device.status === 'active' ? 'border-green-300 dark:border-green-700 bg-green-50/50 dark:bg-green-900/20' :
                       device.status === 'inactive' ? 'border-red-300 dark:border-red-700 bg-red-50/50 dark:bg-red-900/20' :
                       device.status === 'maintenance' ? 'border-amber-300 dark:border-amber-700 bg-amber-50/50 dark:bg-amber-900/20' :
@@ -306,7 +258,7 @@ function Dashboard() {
                         }`}
                       />
                       <p className="text-xs font-semibold text-gray-900 dark:text-white truncate w-full">{device.name}</p>
-                      <p className="text-[11px] text-gray-500 dark:text-gray-400 truncate w-full">{device.ip_address}</p>
+                      <p className="text-[11px] font-mono text-gray-500 dark:text-gray-400 truncate w-full tabular-nums">{device.ip_address}</p>
                     </div>
                     <div className={`absolute top-2 right-2 w-2 h-2 rounded-full ${
                       device.status === 'active' ? 'bg-green-500' :
@@ -314,13 +266,13 @@ function Dashboard() {
                       device.status === 'maintenance' ? 'bg-amber-500' :
                       'bg-gray-400'
                     }`}></div>
-                  </div>
+                  </button>
                 ))}
               </div>
             )}
             {devices.length > maxDevices && (
-              <p className="mt-2 text-center text-xs text-blue-600 hover:text-blue-800">
-                <a href="/devices">View all {devices.length} devices →</a>
+              <p className="mt-2 text-center text-xs text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300">
+                <Link to="/devices">View all {devices.length} devices →</Link>
               </p>
             )}
           </div>
@@ -332,18 +284,18 @@ function Dashboard() {
             <h3 className="text-sm font-semibold text-gray-900 dark:text-white">Quick Actions</h3>
           </div>
           <div className="p-3 space-y-1.5">
-            <a href="/devices" className="flex items-center gap-2 p-2 rounded-lg bg-blue-50 dark:bg-blue-900/30 hover:bg-blue-100 dark:hover:bg-blue-900/50 border border-blue-100 dark:border-blue-800 transition-colors">
+            <Link to="/devices" className="flex items-center gap-2 p-2 rounded-lg bg-blue-50 dark:bg-blue-900/30 hover:bg-blue-100 dark:hover:bg-blue-900/50 border border-blue-100 dark:border-blue-800 transition-colors">
               <ServerIcon className="h-4 w-4 text-blue-600 dark:text-blue-400" />
               <span className="text-xs font-medium text-blue-900 dark:text-blue-200">Manage Devices</span>
-            </a>
-            <a href="/configurations" className="flex items-center gap-2 p-2 rounded-lg bg-purple-50 dark:bg-purple-900/30 hover:bg-purple-100 dark:hover:bg-purple-900/50 border border-purple-100 dark:border-purple-800 transition-colors">
+            </Link>
+            <Link to="/configurations" className="flex items-center gap-2 p-2 rounded-lg bg-purple-50 dark:bg-purple-900/30 hover:bg-purple-100 dark:hover:bg-purple-900/50 border border-purple-100 dark:border-purple-800 transition-colors">
               <CogIcon className="h-4 w-4 text-purple-600 dark:text-purple-400" />
               <span className="text-xs font-medium text-purple-900 dark:text-purple-200">Generate Config</span>
-            </a>
-            <a href="/backups" className="flex items-center gap-2 p-2 rounded-lg bg-orange-50 dark:bg-orange-900/30 hover:bg-orange-100 dark:hover:bg-orange-900/50 border border-orange-100 dark:border-orange-800 transition-colors">
+            </Link>
+            <Link to="/backups" className="flex items-center gap-2 p-2 rounded-lg bg-orange-50 dark:bg-orange-900/30 hover:bg-orange-100 dark:hover:bg-orange-900/50 border border-orange-100 dark:border-orange-800 transition-colors">
               <ArchiveIcon className="h-4 w-4 text-orange-600 dark:text-orange-400" />
               <span className="text-xs font-medium text-orange-900 dark:text-orange-200">Backup Management</span>
-            </a>
+            </Link>
           </div>
         </div>
       </div>
@@ -352,7 +304,7 @@ function Dashboard() {
       <div className="card">
         <div className="card-header py-2 flex items-center justify-between">
           <h3 className="text-sm font-semibold text-gray-900 dark:text-white">Recent Configurations</h3>
-          <a href="/configuration-history" className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:text-blue-800">View All →</a>
+          <Link to="/configuration-history" className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300">View All →</Link>
         </div>
         <div className="card-body py-2">
           {stats.recentConfigurations.length === 0 ? (
@@ -370,7 +322,7 @@ function Dashboard() {
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
-                    <span className={`badge text-xs ${getStatusBadge(config.status)}`}>{config.status}</span>
+                    <StatusBadge status={config.status} size="sm" />
                     <span className="text-xs text-gray-400">
                       {config.created_at ? new Date(config.created_at).toLocaleDateString() : ''}
                     </span>
