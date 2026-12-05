@@ -24,12 +24,18 @@ import { useResponsive } from '../hooks/useResponsive';
 import { useConfirmation } from '../hooks/useConfirmation';
 
 import { useConfigurationHistoryQuery, useInvalidateNetworkQueries } from '../hooks/useApiQueries';
+import { useAuth } from '../context/AuthContext';
 
 function ConfigurationHistory() {
   const { getItemsPerPage } = useResponsive();
   const { confirmationState, showConfirmation } = useConfirmation();
   const defaultItemsPerPage = getItemsPerPage('list');
   const { invalidateConfigurations, invalidateAuditLogs } = useInvalidateNetworkQueries();
+  const { can } = useAuth();
+  const canDeleteConfig = can('configs:delete');
+  const canApproveConfig = can('configs:approve');
+  const canRollbackConfig = can('configs:rollback');
+  const [approvingId, setApprovingId] = useState(null);
 
   const [clearingAll, setClearingAll] = useState(false);
   const [filter, setFilter] = useState('all');
@@ -142,6 +148,26 @@ function ConfigurationHistory() {
     }
   };
 
+  const handleApprovalDecision = async (config, decision) => {
+    setApprovingId(config.id);
+    try {
+      const response = await axios.post(`/configurations/${config.id}/${decision}`);
+      if (response.data?.success) {
+        toast.success(
+          decision === 'approve'
+            ? `Approved configuration for ${config.device_name}`
+            : `Rejected configuration for ${config.device_name}`
+        );
+        invalidateConfigurations();
+        invalidateAuditLogs();
+      }
+    } catch (error) {
+      toast.error(error.response?.data?.message || `Failed to ${decision} configuration`);
+    } finally {
+      setApprovingId(null);
+    }
+  };
+
   // Execute rollback
   const handleRollback = async () => {
     if (!rollbackTarget) return;
@@ -214,29 +240,31 @@ function ConfigurationHistory() {
         iconColor="blue"
         actions={
           <>
-            <button
-              type="button"
-              onClick={handleClearAll}
-              disabled={clearingAll || groupedConfigurations.length === 0}
-              className="btn btn-danger btn-md"
-              title={
-                groupedConfigurations.length === 0
-                  ? 'No configurations to clear'
-                  : `Clear ${filter === 'all' ? 'all configurations' : `all ${filter} configurations`}`
-              }
-            >
-              {clearingAll ? (
-                <>
-                  <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white mr-2"></div>
-                  Clearing...
-                </>
-              ) : (
-                <>
-                  <Trash2Icon className="h-4 w-4 mr-2" />
-                  Clear All ({groupedConfigurations.length})
-                </>
-              )}
-            </button>
+            {canDeleteConfig && (
+              <button
+                type="button"
+                onClick={handleClearAll}
+                disabled={clearingAll || groupedConfigurations.length === 0}
+                className="btn btn-danger btn-md"
+                title={
+                  groupedConfigurations.length === 0
+                    ? 'No configurations to clear'
+                    : `Clear ${filter === 'all' ? 'all configurations' : `all ${filter} configurations`}`
+                }
+              >
+                {clearingAll ? (
+                  <>
+                    <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white mr-2"></div>
+                    Clearing...
+                  </>
+                ) : (
+                  <>
+                    <Trash2Icon className="h-4 w-4 mr-2" />
+                    Clear All ({groupedConfigurations.length})
+                  </>
+                )}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => historyQuery.refetch()}
@@ -334,6 +362,19 @@ function ConfigurationHistory() {
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
+                    {item.approval_status && item.approval_status !== 'not_required' && (
+                      <span
+                        className={`text-[11px] px-2 py-0.5 rounded-full font-medium capitalize ${
+                          item.approval_status === 'approved'
+                            ? 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300'
+                            : item.approval_status === 'pending'
+                              ? 'bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300'
+                              : 'bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-300'
+                        }`}
+                      >
+                        {item.approval_status}
+                      </span>
+                    )}
                     <StatusBadge status={item.status} size="sm" dot />
                   </div>
                 </div>
@@ -348,12 +389,51 @@ function ConfigurationHistory() {
                     )}
                   </div>
                   <div className="flex items-center gap-2">
+                    {canApproveConfig && item.status === 'generated' && item.approval_status === 'pending' && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={approvingId === item.id}
+                          onClick={() => handleApprovalDecision(item, 'approve')}
+                          className="btn btn-success btn-sm"
+                          title="Approve change"
+                        >
+                          Approve
+                        </button>
+                        <button
+                          type="button"
+                          disabled={approvingId === item.id}
+                          onClick={() => handleApprovalDecision(item, 'reject')}
+                          className="btn btn-outline-danger btn-sm"
+                          title="Reject change"
+                        >
+                          Reject
+                        </button>
+                      </>
+                    )}
+                    {canRollbackConfig && item.status === 'deployed' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRollbackTarget(item);
+                          setRollbackReason('');
+                          setShowRollbackModal(true);
+                        }}
+                        className="btn btn-warning btn-sm"
+                        title="Rollback to this configuration"
+                        aria-label="Rollback configuration"
+                      >
+                        <RotateCcwIcon className="h-4 w-4" />
+                      </button>
+                    )}
                     <button onClick={() => viewDetails(item)} className="btn btn-secondary btn-sm" title="View Details" aria-label="View configuration details">
                       <EyeIcon className="h-4 w-4" />
                     </button>
-                    <button onClick={() => deleteConfiguration(item.id)} className="btn btn-danger btn-sm" title="Delete" aria-label="Delete configuration">
-                      <TrashIcon className="h-4 w-4" />
-                    </button>
+                    {canDeleteConfig && (
+                      <button onClick={() => deleteConfiguration(item.id)} className="btn btn-danger btn-sm" title="Delete" aria-label="Delete configuration">
+                        <TrashIcon className="h-4 w-4" />
+                      </button>
+                    )}
                   </div>
                 </div>
                 
@@ -393,9 +473,15 @@ function ConfigurationHistory() {
         onClose={() => setShowModal(false)}
         className="relative z-50"
       >
-        <DialogBackdrop className="fixed inset-0 bg-black/50 backdrop-blur-sm" />
+        <DialogBackdrop
+          transition
+          className="fixed inset-0 bg-black/50 backdrop-blur-sm transition duration-200 ease-out data-[closed]:opacity-0"
+        />
         <div className="fixed inset-0 flex items-center justify-center p-4 overflow-y-auto modal-scrollbar">
-          <DialogPanel className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl shadow-xl max-w-4xl w-full max-h-[90vh] overflow-y-auto modal-scrollbar animate-fade-in">
+          <DialogPanel
+            transition
+            className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl shadow-xl max-w-4xl w-full max-h-[90vh] overflow-y-auto modal-scrollbar transition duration-200 ease-smooth data-[closed]:opacity-0 data-[closed]:scale-95 data-[closed]:translate-y-2"
+          >
             {selectedConfig && (
               <>
                 <div className="px-6 py-4 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between">
@@ -520,9 +606,15 @@ function ConfigurationHistory() {
         onClose={() => !isRollingBack && setShowRollbackModal(false)}
         className="relative z-50"
       >
-        <DialogBackdrop className="fixed inset-0 bg-black/50 backdrop-blur-sm" />
+        <DialogBackdrop
+          transition
+          className="fixed inset-0 bg-black/50 backdrop-blur-sm transition duration-200 ease-out data-[closed]:opacity-0"
+        />
         <div className="fixed inset-0 flex items-center justify-center p-4 overflow-y-auto">
-          <DialogPanel className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl shadow-xl max-w-md w-full overflow-hidden animate-fade-in">
+          <DialogPanel
+            transition
+            className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl shadow-xl max-w-md w-full overflow-hidden transition duration-200 ease-smooth data-[closed]:opacity-0 data-[closed]:scale-95 data-[closed]:translate-y-2"
+          >
             {rollbackTarget && (
               <>
                 <div className="px-6 py-4 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between">

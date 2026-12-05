@@ -37,14 +37,21 @@ export default {
           900: '#1e3a8a',
         }
       },
+      transitionTimingFunction: {
+        'smooth': 'cubic-bezier(0.16, 1, 0.3, 1)',
+      },
       animation: {
         'pulse-fast': 'pulse 1s cubic-bezier(0.4, 0, 0.6, 1) infinite',
         'fade-in': 'fadeIn 0.2s ease-out',
         'fadeIn': 'fadeIn 0.2s ease-out',
         'slide-up': 'slideUp 0.3s ease-out',
         'slide-down': 'slideDown 0.3s ease-out',
-        'page-enter': 'pageEnter 0.2s ease-out forwards',
+        'page-enter': 'pageEnter 220ms cubic-bezier(0.16, 1, 0.3, 1) both',
         'page-exit': 'pageExit 0.15s ease-in forwards',
+        'dropdown-in': 'dropdownIn 160ms cubic-bezier(0.16, 1, 0.3, 1) both',
+        'dropdown-up': 'dropdownUp 160ms cubic-bezier(0.16, 1, 0.3, 1) both',
+        'panel-reveal': 'panelReveal 200ms cubic-bezier(0.16, 1, 0.3, 1) both',
+        'stagger-in': 'staggerIn 240ms cubic-bezier(0.16, 1, 0.3, 1) both',
         'progress': 'progress 1.5s ease-in-out infinite',
       },
       keyframes: {
@@ -67,6 +74,22 @@ export default {
         pageExit: {
           '0%': { opacity: '1', transform: 'translateY(0)' },
           '100%': { opacity: '0', transform: 'translateY(-4px)' },
+        },
+        dropdownIn: {
+          '0%': { opacity: '0', transform: 'translateY(-6px) scale(0.97)' },
+          '100%': { opacity: '1', transform: 'translateY(0) scale(1)' },
+        },
+        dropdownUp: {
+          '0%': { opacity: '0', transform: 'translateY(6px) scale(0.97)' },
+          '100%': { opacity: '1', transform: 'translateY(0) scale(1)' },
+        },
+        panelReveal: {
+          '0%': { opacity: '0', transform: 'translateY(6px)' },
+          '100%': { opacity: '1', transform: 'translateY(0)' },
+        },
+        staggerIn: {
+          '0%': { opacity: '0', transform: 'translateY(8px)' },
+          '100%': { opacity: '1', transform: 'translateY(0)' },
         },
         progress: {
           '0%': { transform: 'translateX(-100%) scaleX(0.4)' },

@@ -42,7 +42,7 @@ export function getSupabaseClient() {
 
 /**
  * Check Supabase connectivity and verify required tables exist.
- * @returns {Promise<{ ok: boolean, connected: boolean, tablesReady: boolean, code?: string, error?: string }>}
+ * @returns {Promise<{ ok: boolean, connected: boolean, tablesReady: boolean, auditLogsReady?: boolean, m1Ready?: boolean, code?: string, error?: string }>}
  */
 export async function checkSupabaseHealth() {
   try {
@@ -54,6 +54,8 @@ export async function checkSupabaseHealth() {
 
     if (!error) {
       let auditLogsReady = false;
+      let m1Ready = false;
+
       try {
         const { error: auditErr } = await supabase
           .from('audit_logs')
@@ -64,7 +66,17 @@ export async function checkSupabaseHealth() {
         auditLogsReady = false;
       }
 
-      return { ok: true, connected: true, tablesReady: true, auditLogsReady };
+      try {
+        const { error: m1Err } = await supabase
+          .from('refresh_sessions')
+          .select('id')
+          .limit(1);
+        m1Ready = !m1Err;
+      } catch {
+        m1Ready = false;
+      }
+
+      return { ok: true, connected: true, tablesReady: true, auditLogsReady, m1Ready };
     }
 
     if (
@@ -77,6 +89,7 @@ export async function checkSupabaseHealth() {
         connected: true,
         tablesReady: false,
         auditLogsReady: false,
+        m1Ready: false,
         code: error.code,
         error:
           'Supabase tables not initialized. Please run backend/supabase/schema.sql in Supabase Dashboard -> SQL Editor.',
@@ -88,6 +101,7 @@ export async function checkSupabaseHealth() {
       connected: false,
       tablesReady: false,
       auditLogsReady: false,
+      m1Ready: false,
       code: error.code,
       error: error.message || 'Supabase health check failed',
     };
@@ -97,6 +111,7 @@ export async function checkSupabaseHealth() {
       connected: false,
       tablesReady: false,
       auditLogsReady: false,
+      m1Ready: false,
       error: err.message,
     };
   }

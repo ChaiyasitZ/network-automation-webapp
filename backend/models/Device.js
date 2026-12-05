@@ -1,6 +1,26 @@
 import { getSupabaseClient, isValidUuid } from '../lib/supabase.js';
 import { encryptSecret, decryptSecret } from '../utils/crypto.js';
 
+let warnedMissingWorkspaceColumn = false;
+
+function isMissingWorkspaceColumnError(error) {
+  if (!error) return false;
+  return (
+    error.code === 'PGRST204' ||
+    error.code === '42703' ||
+    error.message?.includes('workspace_id')
+  );
+}
+
+function warnMissingWorkspaceOnce() {
+  if (!warnedMissingWorkspaceColumn) {
+    warnedMissingWorkspaceColumn = true;
+    console.warn(
+      '⚠️ workspace_id column missing on devices; falling back to legacy query. Run backend/supabase/migration_production_m1.sql.'
+    );
+  }
+}
+
 export function normalizeLayer(type, layer) {
   if (type === 'switch') {
     return layer === 'layer-2' || layer === 'layer-3' ? layer : 'layer-2';
@@ -13,7 +33,8 @@ export function formatDevice(row) {
   return {
     id: row.id,
     _id: row.id,
-    userId: row.user_id,
+    workspaceId: row.workspace_id || 'default',
+    userId: row.user_id ?? null,
     name: row.name,
     type: row.type,
     layer: row.layer ?? undefined,
@@ -54,6 +75,29 @@ export async function findById(id) {
   return formatDevice(data);
 }
 
+export async function findOneByWorkspace(id, workspaceId = 'default') {
+  if (!isValidUuid(id) || !workspaceId) return null;
+  const supabase = getSupabaseClient();
+  let { data, error } = await supabase
+    .from('devices')
+    .select('*')
+    .eq('id', id)
+    .eq('workspace_id', workspaceId)
+    .maybeSingle();
+
+  if (error && isMissingWorkspaceColumnError(error)) {
+    warnMissingWorkspaceOnce();
+    ({ data, error } = await supabase
+      .from('devices')
+      .select('*')
+      .eq('id', id)
+      .maybeSingle());
+  }
+
+  if (error) throw error;
+  return formatDevice(data);
+}
+
 export async function findOneByUser(id, userId) {
   if (!isValidUuid(id) || !isValidUuid(userId)) return null;
   const supabase = getSupabaseClient();
@@ -66,6 +110,38 @@ export async function findOneByUser(id, userId) {
 
   if (error) throw error;
   return formatDevice(data);
+}
+
+export async function findAllByWorkspace(
+  workspaceId = 'default',
+  { status, type, limit = 50, offset = 0 } = {}
+) {
+  if (!workspaceId) return { devices: [], total: 0 };
+  const supabase = getSupabaseClient();
+  const parsedLimit = Math.max(1, parseInt(limit) || 50);
+  const parsedOffset = Math.max(0, parseInt(offset) || 0);
+
+  const buildQuery = (withWorkspace) => {
+    let q = supabase.from('devices').select('*', { count: 'exact' });
+    if (withWorkspace) q = q.eq('workspace_id', workspaceId);
+    if (status) q = q.eq('status', status);
+    if (type) q = q.eq('type', type);
+    return q
+      .order('created_at', { ascending: false })
+      .range(parsedOffset, parsedOffset + parsedLimit - 1);
+  };
+
+  let { data, count, error } = await buildQuery(true);
+  if (error && isMissingWorkspaceColumnError(error)) {
+    warnMissingWorkspaceOnce();
+    ({ data, count, error } = await buildQuery(false));
+  }
+
+  if (error) throw error;
+  return {
+    devices: (data || []).map(formatDevice),
+    total: count ?? 0,
+  };
 }
 
 export async function findAllByUser(userId, { status, type, limit = 50, offset = 0 } = {}) {
@@ -93,6 +169,27 @@ export async function findAllByUser(userId, { status, type, limit = 50, offset =
   };
 }
 
+export async function findAllSimpleByWorkspace(workspaceId = 'default') {
+  if (!workspaceId) return [];
+  const supabase = getSupabaseClient();
+  let { data, error } = await supabase
+    .from('devices')
+    .select('*')
+    .eq('workspace_id', workspaceId)
+    .order('created_at', { ascending: false });
+
+  if (error && isMissingWorkspaceColumnError(error)) {
+    warnMissingWorkspaceOnce();
+    ({ data, error } = await supabase
+      .from('devices')
+      .select('*')
+      .order('created_at', { ascending: false }));
+  }
+
+  if (error) throw error;
+  return (data || []).map(formatDevice);
+}
+
 export async function findAllSimpleByUser(userId) {
   if (!isValidUuid(userId)) return [];
   const supabase = getSupabaseClient();
@@ -101,6 +198,30 @@ export async function findAllSimpleByUser(userId) {
     .select('*')
     .eq('user_id', userId)
     .order('created_at', { ascending: false });
+
+  if (error) throw error;
+  return (data || []).map(formatDevice);
+}
+
+export async function findByIdsForWorkspace(ids, workspaceId = 'default') {
+  if (!workspaceId || !Array.isArray(ids)) return [];
+  const validIds = ids.filter(isValidUuid);
+  if (validIds.length === 0) return [];
+
+  const supabase = getSupabaseClient();
+  let { data, error } = await supabase
+    .from('devices')
+    .select('*')
+    .eq('workspace_id', workspaceId)
+    .in('id', validIds);
+
+  if (error && isMissingWorkspaceColumnError(error)) {
+    warnMissingWorkspaceOnce();
+    ({ data, error } = await supabase
+      .from('devices')
+      .select('*')
+      .in('id', validIds));
+  }
 
   if (error) throw error;
   return (data || []).map(formatDevice);
@@ -120,6 +241,62 @@ export async function findByIdsForUser(ids, userId) {
 
   if (error) throw error;
   return (data || []).map(formatDevice);
+}
+
+export async function findDuplicateIpInWorkspace(
+  workspaceId = 'default',
+  ipAddress,
+  excludeId = null
+) {
+  if (!workspaceId || !ipAddress) return null;
+  const supabase = getSupabaseClient();
+
+  const buildQuery = (withWorkspace) => {
+    let q = supabase
+      .from('devices')
+      .select('id, name, ip_address')
+      .eq('ip_address', ipAddress);
+    if (withWorkspace) q = q.eq('workspace_id', workspaceId);
+    if (excludeId && isValidUuid(excludeId)) q = q.neq('id', excludeId);
+    return q.maybeSingle();
+  };
+
+  let { data, error } = await buildQuery(true);
+  if (error && isMissingWorkspaceColumnError(error)) {
+    warnMissingWorkspaceOnce();
+    ({ data, error } = await buildQuery(false));
+  }
+
+  if (error) throw error;
+  return data;
+}
+
+export async function findDuplicateNameInWorkspace(
+  workspaceId = 'default',
+  name,
+  excludeId = null
+) {
+  if (!workspaceId || !name) return null;
+  const supabase = getSupabaseClient();
+
+  const buildQuery = (withWorkspace) => {
+    let q = supabase
+      .from('devices')
+      .select('id, name, ip_address')
+      .eq('name', name);
+    if (withWorkspace) q = q.eq('workspace_id', workspaceId);
+    if (excludeId && isValidUuid(excludeId)) q = q.neq('id', excludeId);
+    return q.maybeSingle();
+  };
+
+  let { data, error } = await buildQuery(true);
+  if (error && isMissingWorkspaceColumnError(error)) {
+    warnMissingWorkspaceOnce();
+    ({ data, error } = await buildQuery(false));
+  }
+
+  if (error) throw error;
+  return data;
 }
 
 export async function findDuplicateIp(userId, ipAddress, excludeId = null) {
@@ -161,7 +338,8 @@ export async function findDuplicateName(userId, name, excludeId = null) {
 export async function create(data) {
   const supabase = getSupabaseClient();
   const payload = {
-    user_id: data.userId,
+    workspace_id: data.workspaceId || 'default',
+    user_id: data.userId ?? null,
     name: data.name,
     type: data.type,
     layer: normalizeLayer(data.type, data.layer),
@@ -178,20 +356,27 @@ export async function create(data) {
     ssh_status: data.ssh_status || 'disconnected',
   };
 
-  const { data: created, error } = await supabase
+  let { data: created, error } = await supabase
     .from('devices')
     .insert(payload)
     .select('*')
     .single();
 
+  if (error && isMissingWorkspaceColumnError(error)) {
+    warnMissingWorkspaceOnce();
+    const { workspace_id: _ws, ...legacyPayload } = payload;
+    ({ data: created, error } = await supabase
+      .from('devices')
+      .insert(legacyPayload)
+      .select('*')
+      .single());
+  }
+
   if (error) throw error;
   return formatDevice(created);
 }
 
-export async function updateByIdAndUser(id, userId, updates) {
-  if (!isValidUuid(id) || !isValidUuid(userId)) return null;
-  const supabase = getSupabaseClient();
-
+function buildDeviceUpdates(updates) {
   const dbUpdates = {};
   const directFields = [
     'name',
@@ -233,6 +418,41 @@ export async function updateByIdAndUser(id, userId, updates) {
     dbUpdates.layer = updates.layer || null;
   }
 
+  return dbUpdates;
+}
+
+export async function updateByIdAndWorkspace(id, workspaceId = 'default', updates) {
+  if (!isValidUuid(id) || !workspaceId) return null;
+  const supabase = getSupabaseClient();
+  const dbUpdates = buildDeviceUpdates(updates);
+
+  let { data, error } = await supabase
+    .from('devices')
+    .update(dbUpdates)
+    .eq('id', id)
+    .eq('workspace_id', workspaceId)
+    .select('*')
+    .maybeSingle();
+
+  if (error && isMissingWorkspaceColumnError(error)) {
+    warnMissingWorkspaceOnce();
+    ({ data, error } = await supabase
+      .from('devices')
+      .update(dbUpdates)
+      .eq('id', id)
+      .select('*')
+      .maybeSingle());
+  }
+
+  if (error) throw error;
+  return formatDevice(data);
+}
+
+export async function updateByIdAndUser(id, userId, updates) {
+  if (!isValidUuid(id) || !isValidUuid(userId)) return null;
+  const supabase = getSupabaseClient();
+  const dbUpdates = buildDeviceUpdates(updates);
+
   const { data, error } = await supabase
     .from('devices')
     .update(dbUpdates)
@@ -243,6 +463,32 @@ export async function updateByIdAndUser(id, userId, updates) {
 
   if (error) throw error;
   return formatDevice(data);
+}
+
+export async function deleteByIdAndWorkspace(id, workspaceId = 'default') {
+  if (!isValidUuid(id) || !workspaceId) return null;
+  const supabase = getSupabaseClient();
+
+  let { data, error } = await supabase
+    .from('devices')
+    .delete()
+    .eq('id', id)
+    .eq('workspace_id', workspaceId)
+    .select('id, name')
+    .maybeSingle();
+
+  if (error && isMissingWorkspaceColumnError(error)) {
+    warnMissingWorkspaceOnce();
+    ({ data, error } = await supabase
+      .from('devices')
+      .delete()
+      .eq('id', id)
+      .select('id, name')
+      .maybeSingle());
+  }
+
+  if (error) throw error;
+  return data;
 }
 
 export async function deleteByIdAndUser(id, userId) {
@@ -260,7 +506,7 @@ export async function deleteByIdAndUser(id, userId) {
   return data;
 }
 
-export async function getSummaryStats(userId) {
+function summarizeDeviceRows(rows) {
   const emptyStats = {
     total_devices: 0,
     active_devices: 0,
@@ -272,16 +518,7 @@ export async function getSummaryStats(userId) {
     firewalls: 0,
   };
 
-  if (!isValidUuid(userId)) return emptyStats;
-  const supabase = getSupabaseClient();
-  const { data, error } = await supabase
-    .from('devices')
-    .select('status, type')
-    .eq('user_id', userId);
-
-  if (error) throw error;
-
-  return (data || []).reduce((acc, d) => {
+  return (rows || []).reduce((acc, d) => {
     acc.total_devices += 1;
     if (d.status === 'active') acc.active_devices += 1;
     else if (d.status === 'inactive') acc.inactive_devices += 1;
@@ -295,19 +532,58 @@ export async function getSummaryStats(userId) {
   }, emptyStats);
 }
 
+export async function getSummaryStatsByWorkspace(workspaceId = 'default') {
+  if (!workspaceId) return summarizeDeviceRows([]);
+  const supabase = getSupabaseClient();
+
+  let { data, error } = await supabase
+    .from('devices')
+    .select('status, type')
+    .eq('workspace_id', workspaceId);
+
+  if (error && isMissingWorkspaceColumnError(error)) {
+    warnMissingWorkspaceOnce();
+    ({ data, error } = await supabase.from('devices').select('status, type'));
+  }
+
+  if (error) throw error;
+  return summarizeDeviceRows(data);
+}
+
+export async function getSummaryStats(userId) {
+  if (!isValidUuid(userId)) return summarizeDeviceRows([]);
+  const supabase = getSupabaseClient();
+  const { data, error } = await supabase
+    .from('devices')
+    .select('status, type')
+    .eq('user_id', userId);
+
+  if (error) throw error;
+  return summarizeDeviceRows(data);
+}
+
 export default {
   normalizeLayer,
   formatDevice,
   stripSecrets,
   findById,
+  findOneByWorkspace,
   findOneByUser,
+  findAllByWorkspace,
   findAllByUser,
+  findAllSimpleByWorkspace,
   findAllSimpleByUser,
+  findByIdsForWorkspace,
   findByIdsForUser,
+  findDuplicateIpInWorkspace,
+  findDuplicateNameInWorkspace,
   findDuplicateIp,
   findDuplicateName,
   create,
+  updateByIdAndWorkspace,
   updateByIdAndUser,
+  deleteByIdAndWorkspace,
   deleteByIdAndUser,
+  getSummaryStatsByWorkspace,
   getSummaryStats,
 };

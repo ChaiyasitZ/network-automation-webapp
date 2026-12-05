@@ -1,16 +1,40 @@
 import { getSupabaseClient, isValidUuid } from '../lib/supabase.js';
 
 const METADATA_COLUMNS =
+  'id, workspace_id, user_id, device_id, backup_name, description, backup_type, config_type, file_size, config_hash, created_by, is_restore_point, tags, created_at, updated_at';
+
+const LEGACY_METADATA_COLUMNS =
   'id, user_id, device_id, backup_name, description, backup_type, config_type, file_size, config_hash, created_by, is_restore_point, tags, created_at, updated_at';
 
 const ALLOWED_SORT_FIELDS = new Set(['created_at', 'backup_name', 'file_size']);
+
+let warnedMissingWorkspaceColumn = false;
+
+function isMissingWorkspaceColumnError(error) {
+  if (!error) return false;
+  return (
+    error.code === 'PGRST204' ||
+    error.code === '42703' ||
+    error.message?.includes('workspace_id')
+  );
+}
+
+function warnMissingWorkspaceOnce() {
+  if (!warnedMissingWorkspaceColumn) {
+    warnedMissingWorkspaceColumn = true;
+    console.warn(
+      '⚠️ workspace_id column missing on configuration_backups; falling back to legacy query. Run backend/supabase/migration_production_m1.sql.'
+    );
+  }
+}
 
 export function formatBackup(row, { includeConfig = true } = {}) {
   if (!row) return null;
   const formatted = {
     id: row.id,
     _id: row.id,
-    userId: row.user_id,
+    workspaceId: row.workspace_id || 'default',
+    userId: row.user_id ?? null,
     device_id: row.device_id,
     backup_name: row.backup_name,
     description: row.description ?? '',
@@ -40,8 +64,9 @@ export async function create(data) {
   }
 
   const supabase = getSupabaseClient();
-  const payload = {
-    user_id: data.userId,
+  let payload = {
+    workspace_id: data.workspaceId || 'default',
+    user_id: data.userId ?? null,
     device_id: data.device_id,
     backup_name: data.backup_name,
     description: data.description ?? null,
@@ -61,6 +86,17 @@ export async function create(data) {
     .insert(payload)
     .select('*')
     .single();
+
+  if (error && isMissingWorkspaceColumnError(error)) {
+    warnMissingWorkspaceOnce();
+    const { workspace_id: _ws, ...legacyPayload } = payload;
+    payload = legacyPayload;
+    ({ data: created, error } = await supabase
+      .from('configuration_backups')
+      .insert(payload)
+      .select('*')
+      .single());
+  }
 
   if (error && error.code === '23514' && payload.backup_type !== 'manual') {
     console.warn(
@@ -82,11 +118,20 @@ export async function findById(id, { includeConfig = true } = {}) {
   const supabase = getSupabaseClient();
   const columns = includeConfig ? '*' : METADATA_COLUMNS;
 
-  const { data, error } = await supabase
+  let { data, error } = await supabase
     .from('configuration_backups')
     .select(columns)
     .eq('id', id)
     .maybeSingle();
+
+  if (error && !includeConfig && isMissingWorkspaceColumnError(error)) {
+    warnMissingWorkspaceOnce();
+    ({ data, error } = await supabase
+      .from('configuration_backups')
+      .select(LEGACY_METADATA_COLUMNS)
+      .eq('id', id)
+      .maybeSingle());
+  }
 
   if (error) throw error;
   return formatBackup(data, { includeConfig });
@@ -99,15 +144,25 @@ export async function findByDevice(deviceId, { limit = 20, offset = 0, includeCo
   const parsedLimit = Math.max(1, parseInt(limit) || 20);
   const parsedOffset = Math.max(0, parseInt(offset) || 0);
 
-  const { data, error } = await supabase
+  let { data, error } = await supabase
     .from('configuration_backups')
     .select(columns)
     .eq('device_id', deviceId)
     .order('created_at', { ascending: false })
     .range(parsedOffset, parsedOffset + parsedLimit - 1);
 
+  if (error && !includeConfig && isMissingWorkspaceColumnError(error)) {
+    warnMissingWorkspaceOnce();
+    ({ data, error } = await supabase
+      .from('configuration_backups')
+      .select(LEGACY_METADATA_COLUMNS)
+      .eq('device_id', deviceId)
+      .order('created_at', { ascending: false })
+      .range(parsedOffset, parsedOffset + parsedLimit - 1));
+  }
+
   if (error) throw error;
-  return (data || []).map(row => formatBackup(row, { includeConfig }));
+  return (data || []).map((row) => formatBackup(row, { includeConfig }));
 }
 
 export async function findByDeviceIds(
@@ -132,30 +187,32 @@ export async function findByDeviceIds(
   const sortField = ALLOWED_SORT_FIELDS.has(sortBy) ? sortBy : 'created_at';
   const ascending = String(sortOrder).toLowerCase() === 'asc';
 
-  let query = supabase
-    .from('configuration_backups')
-    .select(METADATA_COLUMNS, { count: 'exact' });
-
-  if (deviceId) {
-    if (!validDeviceIds.includes(deviceId)) {
-      return { backups: [], total: 0 };
+  const buildQuery = (cols) => {
+    let q = supabase.from('configuration_backups').select(cols, { count: 'exact' });
+    if (deviceId) {
+      q = q.eq('device_id', deviceId);
+    } else {
+      q = q.in('device_id', validDeviceIds);
     }
-    query = query.eq('device_id', deviceId);
-  } else {
-    query = query.in('device_id', validDeviceIds);
+    if (backupType) {
+      q = q.eq('backup_type', backupType);
+    }
+    return q.order(sortField, { ascending }).range(parsedOffset, parsedOffset + parsedLimit - 1);
+  };
+
+  if (deviceId && !validDeviceIds.includes(deviceId)) {
+    return { backups: [], total: 0 };
   }
 
-  if (backupType) {
-    query = query.eq('backup_type', backupType);
+  let { data, count, error } = await buildQuery(METADATA_COLUMNS);
+  if (error && isMissingWorkspaceColumnError(error)) {
+    warnMissingWorkspaceOnce();
+    ({ data, count, error } = await buildQuery(LEGACY_METADATA_COLUMNS));
   }
-
-  const { data, count, error } = await query
-    .order(sortField, { ascending })
-    .range(parsedOffset, parsedOffset + parsedLimit - 1);
 
   if (error) throw error;
   return {
-    backups: (data || []).map(row => formatBackup(row, { includeConfig: false })),
+    backups: (data || []).map((row) => formatBackup(row, { includeConfig: false })),
     total: count ?? 0,
   };
 }
@@ -163,13 +220,24 @@ export async function findByDeviceIds(
 export async function findDuplicateHash(deviceId, configHash) {
   if (!isValidUuid(deviceId) || !configHash) return null;
   const supabase = getSupabaseClient();
-  const { data, error } = await supabase
+  let { data, error } = await supabase
     .from('configuration_backups')
     .select(METADATA_COLUMNS)
     .eq('device_id', deviceId)
     .eq('config_hash', configHash)
     .limit(1)
     .maybeSingle();
+
+  if (error && isMissingWorkspaceColumnError(error)) {
+    warnMissingWorkspaceOnce();
+    ({ data, error } = await supabase
+      .from('configuration_backups')
+      .select(LEGACY_METADATA_COLUMNS)
+      .eq('device_id', deviceId)
+      .eq('config_hash', configHash)
+      .limit(1)
+      .maybeSingle());
+  }
 
   if (error) throw error;
   return formatBackup(data, { includeConfig: false });
@@ -178,12 +246,22 @@ export async function findDuplicateHash(deviceId, configHash) {
 export async function updateById(id, updates) {
   if (!isValidUuid(id)) return null;
   const supabase = getSupabaseClient();
-  const { data, error } = await supabase
+  let { data, error } = await supabase
     .from('configuration_backups')
     .update(updates)
     .eq('id', id)
     .select(METADATA_COLUMNS)
     .maybeSingle();
+
+  if (error && isMissingWorkspaceColumnError(error)) {
+    warnMissingWorkspaceOnce();
+    ({ data, error } = await supabase
+      .from('configuration_backups')
+      .update(updates)
+      .eq('id', id)
+      .select(LEGACY_METADATA_COLUMNS)
+      .maybeSingle());
+  }
 
   if (error) throw error;
   return formatBackup(data, { includeConfig: false });

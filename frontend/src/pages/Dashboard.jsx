@@ -156,7 +156,7 @@ function Dashboard() {
 
       {/* Stats Cards - Row 1: Core Stats */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="stat-card py-3">
+        <div className="stat-card py-3 stagger-item" style={{ '--stagger-index': 0 }}>
           <div className="flex items-center justify-between">
             <div>
               <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Total Devices</p>
@@ -169,7 +169,7 @@ function Dashboard() {
           </div>
         </div>
 
-        <div className="stat-card py-3">
+        <div className="stat-card py-3 stagger-item" style={{ '--stagger-index': 1 }}>
           <div className="flex items-center justify-between">
             <div>
               <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Device Status</p>
@@ -184,7 +184,7 @@ function Dashboard() {
           </div>
         </div>
 
-        <div className="stat-card py-3">
+        <div className="stat-card py-3 stagger-item" style={{ '--stagger-index': 2 }}>
           <div className="flex items-center justify-between">
             <div>
               <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Configurations</p>
@@ -196,7 +196,7 @@ function Dashboard() {
           </div>
         </div>
 
-        <div className="stat-card py-3">
+        <div className="stat-card py-3 stagger-item" style={{ '--stagger-index': 3 }}>
           <div className="flex items-center justify-between">
             <div>
               <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Backups</p>
@@ -239,7 +239,7 @@ function Dashboard() {
                     key={device.id}
                     onClick={() => navigate(`/devices?search=${encodeURIComponent(device.name)}`)}
                     title={`Inspect ${device.name} (${device.ip_address})`}
-                    className={`relative w-full p-3 rounded-xl border-2 text-center transition-colors hover:shadow-md focus:outline-none focus:ring-2 focus:ring-blue-500 ${
+                    className={`relative w-full p-3 rounded-xl border-2 text-center transition-all duration-200 ease-out hover:-translate-y-0.5 hover:shadow-md active:scale-[0.98] focus:outline-none focus:ring-2 focus:ring-blue-500 ${
                       device.status === 'active' ? 'border-green-300 dark:border-green-700 bg-green-50/50 dark:bg-green-900/20' :
                       device.status === 'inactive' ? 'border-red-300 dark:border-red-700 bg-red-50/50 dark:bg-red-900/20' :
                       device.status === 'maintenance' ? 'border-amber-300 dark:border-amber-700 bg-amber-50/50 dark:bg-amber-900/20' :
@@ -284,15 +284,15 @@ function Dashboard() {
             <h3 className="text-sm font-semibold text-gray-900 dark:text-white">Quick Actions</h3>
           </div>
           <div className="p-3 space-y-1.5">
-            <Link to="/devices" className="flex items-center gap-2 p-2 rounded-lg bg-blue-50 dark:bg-blue-900/30 hover:bg-blue-100 dark:hover:bg-blue-900/50 border border-blue-100 dark:border-blue-800 transition-colors">
+            <Link to="/devices" className="flex items-center gap-2 p-2 rounded-lg bg-blue-50 dark:bg-blue-900/30 hover:bg-blue-100 dark:hover:bg-blue-900/50 border border-blue-100 dark:border-blue-800 transition-all duration-200 ease-out hover:-translate-y-0.5 hover:shadow-sm active:scale-[0.98]">
               <ServerIcon className="h-4 w-4 text-blue-600 dark:text-blue-400" />
               <span className="text-xs font-medium text-blue-900 dark:text-blue-200">Manage Devices</span>
             </Link>
-            <Link to="/configurations" className="flex items-center gap-2 p-2 rounded-lg bg-purple-50 dark:bg-purple-900/30 hover:bg-purple-100 dark:hover:bg-purple-900/50 border border-purple-100 dark:border-purple-800 transition-colors">
+            <Link to="/configurations" className="flex items-center gap-2 p-2 rounded-lg bg-purple-50 dark:bg-purple-900/30 hover:bg-purple-100 dark:hover:bg-purple-900/50 border border-purple-100 dark:border-purple-800 transition-all duration-200 ease-out hover:-translate-y-0.5 hover:shadow-sm active:scale-[0.98]">
               <CogIcon className="h-4 w-4 text-purple-600 dark:text-purple-400" />
               <span className="text-xs font-medium text-purple-900 dark:text-purple-200">Generate Config</span>
             </Link>
-            <Link to="/backups" className="flex items-center gap-2 p-2 rounded-lg bg-orange-50 dark:bg-orange-900/30 hover:bg-orange-100 dark:hover:bg-orange-900/50 border border-orange-100 dark:border-orange-800 transition-colors">
+            <Link to="/backups" className="flex items-center gap-2 p-2 rounded-lg bg-orange-50 dark:bg-orange-900/30 hover:bg-orange-100 dark:hover:bg-orange-900/50 border border-orange-100 dark:border-orange-800 transition-all duration-200 ease-out hover:-translate-y-0.5 hover:shadow-sm active:scale-[0.98]">
               <ArchiveIcon className="h-4 w-4 text-orange-600 dark:text-orange-400" />
               <span className="text-xs font-medium text-orange-900 dark:text-orange-200">Backup Management</span>
             </Link>

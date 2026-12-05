@@ -15,6 +15,7 @@ import {
   ServerIcon,
   ShieldCheck,
   Sun,
+  Users,
 } from 'lucide-react';
 import { useTheme } from '../context/ThemeContext';
 import { useDevicesQuery, useInvalidateNetworkQueries } from '../hooks/useApiQueries';
@@ -34,6 +35,7 @@ const CommandPalette = memo(function CommandPalette({
   onClose,
   onOpen,
   onToggleSidebar,
+  canManageUsers = false,
 }) {
   const navigate = useNavigate();
   const inputRef = useRef(null);
@@ -71,7 +73,21 @@ const CommandPalette = memo(function CommandPalette({
     const q = query.trim().toLowerCase();
     const matchesQuery = (text) => !q || String(text || '').toLowerCase().includes(q);
 
-    const navMatches = NAVIGATION_ITEMS.filter(
+    const availableNav = canManageUsers
+      ? [
+          ...NAVIGATION_ITEMS,
+          {
+            id: 'nav:/users',
+            group: 'Navigation',
+            label: 'Team & Roles',
+            subtitle: 'Manage workspace users, RBAC roles, and access',
+            to: '/users',
+            icon: Users,
+          },
+        ]
+      : NAVIGATION_ITEMS;
+
+    const navMatches = availableNav.filter(
       (item) => matchesQuery(item.label) || matchesQuery(item.subtitle)
     ).map((item) => ({
       ...item,
@@ -132,7 +148,7 @@ const CommandPalette = memo(function CommandPalette({
       { title: 'Quick Actions', items: quickActions },
       { title: 'Devices', items: deviceMatches },
     ].filter((sec) => sec.items.length > 0);
-  }, [devices, invalidateAll, isDark, navigate, onToggleSidebar, query, toggleTheme]);
+  }, [canManageUsers, devices, invalidateAll, isDark, navigate, onToggleSidebar, query, toggleTheme]);
 
   const flatItems = useMemo(
     () => sections.flatMap((sec) => sec.items),
@@ -168,9 +184,15 @@ const CommandPalette = memo(function CommandPalette({
 
   return (
     <Dialog open={isOpen} onClose={onClose} initialFocus={inputRef} className="relative z-50">
-      <DialogBackdrop className="fixed inset-0 bg-gray-950/60 backdrop-blur-sm" />
+      <DialogBackdrop
+        transition
+        className="fixed inset-0 bg-gray-950/60 backdrop-blur-sm transition duration-200 ease-out data-[closed]:opacity-0"
+      />
       <div className="fixed inset-0 flex items-start justify-center p-4 sm:pt-20 overflow-y-auto">
-        <DialogPanel className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-2xl shadow-2xl max-w-xl w-full overflow-hidden animate-fade-in">
+        <DialogPanel
+          transition
+          className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-2xl shadow-2xl max-w-xl w-full overflow-hidden transition duration-200 ease-smooth data-[closed]:opacity-0 data-[closed]:scale-95 data-[closed]:-translate-y-3"
+        >
           {/* Search Input */}
           <div className="flex items-center px-4 py-3 border-b border-gray-200 dark:border-gray-800 gap-3">
             <Search className="h-5 w-5 text-gray-400 shrink-0" />

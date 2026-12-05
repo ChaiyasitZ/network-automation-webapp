@@ -631,144 +631,249 @@ export class SSHService {
             return;
           }
 
-          let output = '';
+          const isConfigCmd = /running-config|startup-config|show configuration/i.test(command);
+          let phase = 'init';
+          let phaseBuf = '';
+          let commandOutput = '';
+          let activeCommand = command;
           let commandSent = false;
-          let enableSent = false;
-          let configurationComplete = false;
+          let settled = false;
           let lastActivity = Date.now();
           let enableCheckTimer = null;
-          let pagingDelayTimer = null;
+          let pagingFallbackTimer = null;
           let settleTimer = null;
 
-          const cleanupTimers = () => {
-            clearTimeout(timeout);
-            clearInterval(inactivityCheck);
-            if (enableCheckTimer) clearTimeout(enableCheckTimer);
-            if (pagingDelayTimer) clearTimeout(pagingDelayTimer);
-            if (settleTimer) clearTimeout(settleTimer);
+          let timeout = null;
+          let inactivityCheck = null;
+
+          const onData = (data) => {
+            const chunk = data.toString();
+            lastActivity = Date.now();
+
+            if (phase === 'init' || phase === 'enable' || phase === 'password') {
+              phaseBuf += chunk;
+              const tail = this._stripTerminalNoise(phaseBuf).slice(-200);
+
+              if (PRIV_PROMPT_REGEX.test(tail)) {
+                if (enableCheckTimer) {
+                  clearTimeout(enableCheckTimer);
+                  enableCheckTimer = null;
+                }
+                enterDisablePagingOrRun(command);
+                return;
+              }
+
+              if (phase === 'init' && USER_PROMPT_REGEX.test(tail)) {
+                phase = 'enable';
+                phaseBuf = '';
+                stream.write('enable\r\n');
+                enableCheckTimer = setTimeout(() => {
+                  if (!settled && (phase === 'enable' || phase === 'password')) {
+                    stream.write('\r\n');
+                  }
+                }, 5000);
+                enableCheckTimer.unref?.();
+                return;
+              }
+
+              if (phase === 'enable') {
+                if (PASSWORD_PROMPT_REGEX.test(tail)) {
+                  phase = 'password';
+                  phaseBuf = '';
+                  stream.write((deviceConfig.enable_password || deviceConfig.password) + '\r\n');
+                  return;
+                }
+                if (tail.includes('% No password set')) {
+                  const fallbackCmd = command.includes('running-config')
+                    ? 'show configuration'
+                    : command;
+                  enterDisablePagingOrRun(fallbackCmd);
+                  return;
+                }
+                if (USER_PROMPT_REGEX.test(tail)) {
+                  if (ENABLE_DENIED_REGEX.test(tail)) {
+                    finishReject(
+                      new Error(
+                        'Cannot enter privileged mode: Device configuration prevents enable command'
+                      )
+                    );
+                  } else {
+                    phaseBuf = '';
+                    stream.write('enable\r\n');
+                  }
+                }
+                return;
+              }
+
+              if (phase === 'password' && USER_PROMPT_REGEX.test(tail)) {
+                if (ENABLE_DENIED_REGEX.test(tail)) {
+                  finishReject(
+                    new Error(
+                      'Cannot enter privileged mode: Device configuration prevents enable command'
+                    )
+                  );
+                } else {
+                  phase = 'enable';
+                  phaseBuf = '';
+                  stream.write('enable\r\n');
+                }
+              }
+              return;
+            }
+
+            if (phase === 'disable_paging') {
+              phaseBuf += chunk;
+              const tail = this._stripTerminalNoise(phaseBuf).slice(-160);
+              if (PRIV_PROMPT_REGEX.test(tail) || USER_PROMPT_REGEX.test(tail)) {
+                if (pagingFallbackTimer) {
+                  clearTimeout(pagingFallbackTimer);
+                  pagingFallbackTimer = null;
+                }
+                enterRunCommand(activeCommand);
+              }
+              return;
+            }
+
+            if (phase === 'run_command') {
+              commandOutput += chunk;
+
+              if (/--\s*More\s*--/i.test(chunk)) {
+                if (settleTimer) {
+                  clearTimeout(settleTimer);
+                  settleTimer = null;
+                }
+                stream.write(' ');
+                return;
+              }
+
+              const cleanOutput = this._stripTerminalNoise(commandOutput);
+              const tail = cleanOutput.slice(-160);
+
+              if (!cleanOutput.includes('\n')) {
+                return;
+              }
+
+              if (isConfigCmd) {
+                if (
+                  (CLI_ERROR_REGEX.test(cleanOutput) ||
+                    /startup-config is not present/i.test(cleanOutput)) &&
+                  ANY_PROMPT_REGEX.test(tail)
+                ) {
+                  finishResolve({ success: true, output: commandOutput.trim() });
+                  return;
+                }
+
+                if (/(?:^|\n)end\n/.test(cleanOutput) && PRIV_PROMPT_REGEX.test(tail)) {
+                  finishResolve({ success: true, output: commandOutput.trim() });
+                  return;
+                }
+
+                if (
+                  PRIV_PROMPT_REGEX.test(tail) &&
+                  cleanOutput.trim().length > activeCommand.length + 10
+                ) {
+                  if (settleTimer) clearTimeout(settleTimer);
+                  settleTimer = setTimeout(() => {
+                    finishResolve({ success: true, output: commandOutput.trim() });
+                  }, 1200);
+                  settleTimer.unref?.();
+                }
+              } else if (ANY_PROMPT_REGEX.test(tail)) {
+                if (settleTimer) clearTimeout(settleTimer);
+                settleTimer = setTimeout(() => {
+                  finishResolve({ success: true, output: commandOutput.trim() });
+                }, 1000);
+                settleTimer.unref?.();
+              }
+            }
           };
 
-          const timeout = setTimeout(() => {
+          const onClose = () => {
+            cleanupTimers();
+            if (settled) return;
+            if (commandSent) {
+              settled = true;
+              resolve({ success: true, output: commandOutput.trim() });
+            } else {
+              settled = true;
+              reject(new Error('Connection closed before command could be sent'));
+            }
+          };
+
+          const onError = (error) => {
+            finishReject(new Error(`SSH stream error: ${error.message}`));
+          };
+
+          const cleanupTimers = () => {
+            if (timeout) clearTimeout(timeout);
+            if (inactivityCheck) clearInterval(inactivityCheck);
+            if (enableCheckTimer) clearTimeout(enableCheckTimer);
+            if (pagingFallbackTimer) clearTimeout(pagingFallbackTimer);
+            if (settleTimer) clearTimeout(settleTimer);
+            stream.removeListener('data', onData);
+            stream.removeListener('close', onClose);
+            stream.removeListener('error', onError);
+          };
+
+          const finishResolve = (result) => {
+            if (settled) return;
+            settled = true;
             cleanupTimers();
             stream.end();
-            reject(new Error('Command execution timeout after 180 seconds'));
+            resolve(result);
+          };
+
+          const finishReject = (error) => {
+            if (settled) return;
+            settled = true;
+            cleanupTimers();
+            stream.end();
+            reject(error);
+          };
+
+          const enterRunCommand = (cmdToRun) => {
+            if (settled) return;
+            phase = 'run_command';
+            activeCommand = cmdToRun;
+            commandOutput = '';
+            commandSent = true;
+            lastActivity = Date.now();
+            stream.write(cmdToRun + '\r\n');
+          };
+
+          const enterDisablePagingOrRun = (cmdToRun) => {
+            if (settled) return;
+            if (isConfigCmd) {
+              phase = 'disable_paging';
+              activeCommand = cmdToRun;
+              phaseBuf = '';
+              stream.write('terminal length 0\r\n');
+              pagingFallbackTimer = setTimeout(() => {
+                if (!settled && phase === 'disable_paging') {
+                  enterRunCommand(cmdToRun);
+                }
+              }, 2500);
+              pagingFallbackTimer.unref?.();
+            } else {
+              enterRunCommand(cmdToRun);
+            }
+          };
+
+          timeout = setTimeout(() => {
+            finishReject(new Error('Command execution timeout after 180 seconds'));
           }, 180000);
           timeout.unref?.();
 
-          const inactivityCheck = setInterval(() => {
+          inactivityCheck = setInterval(() => {
             if (commandSent && Date.now() - lastActivity > 15000) {
-              configurationComplete = true;
-              cleanupTimers();
-              stream.end();
-              resolve({ success: true, output: output.trim() });
+              finishResolve({ success: true, output: commandOutput.trim() });
             }
           }, 2000);
           inactivityCheck.unref?.();
 
-          stream.on('data', (data) => {
-            const chunk = data.toString();
-            output += chunk;
-            lastActivity = Date.now();
-
-            if (chunk.includes('#') && !enableSent && !commandSent) {
-              enableSent = true;
-              commandSent = true;
-
-              if (command.includes('running-config') || command.includes('startup-config')) {
-                stream.write('terminal length 0\r\n');
-                pagingDelayTimer = setTimeout(() => {
-                  stream.write(command + '\r\n');
-                }, 1500);
-              } else {
-                stream.write(command + '\r\n');
-              }
-            } else if (chunk.includes('>') && !enableSent) {
-              enableSent = true;
-              stream.write('enable\r\n');
-
-              enableCheckTimer = setTimeout(() => {
-                if (enableSent && !commandSent) {
-                  stream.write('\r\n');
-                }
-              }, 5000);
-            } else if (PASSWORD_PROMPT_REGEX.test(chunk) && enableSent && !commandSent) {
-              stream.write((deviceConfig.enable_password || deviceConfig.password) + '\r\n');
-            } else if (chunk.includes('% No password set') && enableSent && !commandSent) {
-              commandSent = true;
-              if (command.includes('running-config')) {
-                stream.write('show configuration\r\n');
-              } else {
-                stream.write(command + '\r\n');
-              }
-            } else if (chunk.includes('#') && !commandSent) {
-              commandSent = true;
-
-              if (command.includes('running-config') || command.includes('startup-config')) {
-                stream.write('terminal length 0\r\n');
-                pagingDelayTimer = setTimeout(() => {
-                  stream.write(command + '\r\n');
-                }, 1500);
-              } else {
-                stream.write(command + '\r\n');
-              }
-            } else if (enableSent && !commandSent && chunk.includes('>')) {
-              if (output.includes('% No password set') || output.includes('% Access denied')) {
-                cleanupTimers();
-                stream.end();
-                reject(
-                  new Error(
-                    'Cannot enter privileged mode: Device configuration prevents enable command'
-                  )
-                );
-              } else {
-                stream.write('enable\r\n');
-              }
-            } else if (chunk.includes('--More--') || chunk.includes('-- More --')) {
-              stream.write(' ');
-            } else if (commandSent && !configurationComplete) {
-              const lines = chunk.split('\n');
-              const lastLine = lines[lines.length - 1] || lines[lines.length - 2] || '';
-
-              if (command.includes('running-config') || command.includes('startup-config')) {
-                if (output.includes('\nend\n') || output.includes('\nend\r')) {
-                  if (lastLine.match(/^[\w.-]+#\s*$/)) {
-                    configurationComplete = true;
-                    cleanupTimers();
-                    stream.end();
-                    resolve({ success: true, output: output.trim() });
-                  }
-                }
-              } else if (
-                lastLine.match(/^[\w.-]+#\s*$/) &&
-                (output.includes('Building configuration') ||
-                  output.includes('Current configuration') ||
-                  output.includes('version ') ||
-                  output.includes('hostname ') ||
-                  command.includes('version'))
-              ) {
-                settleTimer = setTimeout(() => {
-                  configurationComplete = true;
-                  cleanupTimers();
-                  stream.end();
-                  resolve({ success: true, output: output.trim() });
-                }, 1000);
-              }
-            }
-          });
-
-          stream.on('close', () => {
-            cleanupTimers();
-            if (!configurationComplete && commandSent) {
-              resolve({ success: true, output: output.trim() });
-            } else if (!commandSent) {
-              reject(new Error('Connection closed before command could be sent'));
-            }
-          });
-
-          stream.on('error', (error) => {
-            cleanupTimers();
-            reject(new Error(`SSH stream error: ${error.message}`));
-          });
+          stream.on('data', onData);
+          stream.on('close', onClose);
+          stream.on('error', onError);
         });
       });
     } catch (error) {
@@ -835,6 +940,8 @@ export class SSHService {
       lastUsed: Date.now(),
       useCount: 1,
       isPrivileged: privilegedSession.isPrivileged,
+      pagingDisabled: Boolean(privilegedSession.pagingDisabled),
+      busy: false,
       privilegedStream: privilegedSession.stream,
       sessionKey,
     };
@@ -847,40 +954,83 @@ export class SSHService {
     return new Promise((resolve) => {
       conn.shell((err, stream) => {
         if (err) {
-          return resolve({ isPrivileged: false, stream: null, error: err.message });
+          return resolve({ isPrivileged: false, pagingDisabled: false, stream: null, error: err.message });
         }
 
-        let isPrivileged = false;
+        let settled = false;
+        let phase = 'init';
+        let buf = '';
+        let pagingBuf = '';
         let enableSent = false;
+        let pagingFallbackTimer = null;
 
         const timeout = setTimeout(() => {
-          resolve({ isPrivileged: false, stream, error: 'Privilege escalation timeout' });
+          finish({ isPrivileged: false, pagingDisabled: false, stream, error: 'Privilege escalation timeout' });
         }, 15000);
         timeout.unref?.();
 
-        stream.on('data', (data) => {
+        const onData = (data) => {
           const chunk = data.toString();
 
-          if (chunk.includes('#') && !isPrivileged) {
-            clearTimeout(timeout);
-            isPrivileged = true;
-            resolve({ isPrivileged: true, stream });
-          } else if (chunk.includes('>') && !enableSent) {
-            enableSent = true;
-            stream.write('enable\r\n');
-          } else if (PASSWORD_PROMPT_REGEX.test(chunk) && enableSent) {
-            stream.write((deviceConfig.enable_password || deviceConfig.password) + '\r\n');
-          } else if (chunk.includes('% No password set') && enableSent) {
-            clearTimeout(timeout);
-            resolve({ isPrivileged: false, stream, userModeOnly: true });
+          if (phase === 'disable_paging') {
+            pagingBuf += chunk;
+            const tail = this._stripTerminalNoise(pagingBuf).slice(-160);
+            if (PRIV_PROMPT_REGEX.test(tail) || USER_PROMPT_REGEX.test(tail)) {
+              finish({ isPrivileged: true, pagingDisabled: true, stream });
+            }
+            return;
           }
-        });
 
-        stream.on('error', (error) => {
+          buf += chunk;
+          const tail = this._stripTerminalNoise(buf).slice(-200);
+
+          if (PRIV_PROMPT_REGEX.test(tail)) {
+            phase = 'disable_paging';
+            pagingBuf = '';
+            stream.write('terminal length 0\r\n');
+            pagingFallbackTimer = setTimeout(() => {
+              finish({ isPrivileged: true, pagingDisabled: true, stream });
+            }, 2500);
+            pagingFallbackTimer.unref?.();
+            return;
+          }
+
+          if (ENABLE_DENIED_REGEX.test(tail)) {
+            finish({ isPrivileged: false, pagingDisabled: false, stream, userModeOnly: true });
+            return;
+          }
+
+          if (USER_PROMPT_REGEX.test(tail) && !enableSent) {
+            enableSent = true;
+            phase = 'enable';
+            buf = '';
+            stream.write('enable\r\n');
+            return;
+          }
+
+          if (PASSWORD_PROMPT_REGEX.test(tail) && enableSent && phase !== 'password') {
+            phase = 'password';
+            buf = '';
+            stream.write((deviceConfig.enable_password || deviceConfig.password) + '\r\n');
+          }
+        };
+
+        const onError = (error) => {
+          finish({ isPrivileged: false, pagingDisabled: false, stream: null, error: error.message });
+        };
+
+        const finish = (result) => {
+          if (settled) return;
+          settled = true;
           clearTimeout(timeout);
-          resolve({ isPrivileged: false, stream: null, error: error.message });
-        });
+          if (pagingFallbackTimer) clearTimeout(pagingFallbackTimer);
+          stream.removeListener('data', onData);
+          stream.removeListener('error', onError);
+          resolve(result);
+        };
 
+        stream.on('data', onData);
+        stream.on('error', onError);
         stream.write('\r\n');
       });
     });
@@ -930,43 +1080,220 @@ export class SSHService {
   }
 
   async executeCommandOnPersistentSession(session, command) {
-    session.lastUsed = Date.now();
-    const stream = session.privilegedStream;
-    if (!stream) {
+    const stream = session?.privilegedStream;
+    if (!stream || stream.destroyed) {
       throw new Error('No active stream available');
     }
+    if (session.busy) {
+      throw new Error('Persistent session is currently busy');
+    }
 
-    return new Promise((resolve) => {
-      let output = '';
-      let commandSent = false;
-      let commandComplete = false;
+    session.busy = true;
+    session.lastUsed = Date.now();
 
-      const timeout = setTimeout(() => {
-        if (!commandComplete) {
-          stream.removeListener('data', dataHandler);
-          resolve({ success: true, output: output.trim() });
-        }
-      }, 60000);
-      timeout.unref?.();
+    try {
+      return await new Promise((resolve, reject) => {
+        const isConfigCmd = /running-config|startup-config|show configuration/i.test(command);
+        let phase = 'sync_prompt';
+        let phaseBuf = '';
+        let commandOutput = '';
+        let settled = false;
+        let lastActivity = Date.now();
 
-      const dataHandler = (data) => {
-        const chunk = data.toString();
-        output += chunk;
+        let syncDebounceTimer = null;
+        let syncFallbackTimer = null;
+        let pagingFallbackTimer = null;
+        let settleTimer = null;
+        let hardTimeout = null;
+        let inactivityInterval = null;
 
-        if (!commandSent) {
+        const cleanup = () => {
+          if (syncDebounceTimer) clearTimeout(syncDebounceTimer);
+          if (syncFallbackTimer) clearTimeout(syncFallbackTimer);
+          if (pagingFallbackTimer) clearTimeout(pagingFallbackTimer);
+          if (settleTimer) clearTimeout(settleTimer);
+          if (hardTimeout) clearTimeout(hardTimeout);
+          if (inactivityInterval) clearInterval(inactivityInterval);
+          stream.removeListener('data', onData);
+          stream.removeListener('error', onError);
+          stream.removeListener('close', onClose);
+        };
+
+        const finishResolve = (result) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve(result);
+        };
+
+        const finishReject = (err) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(err);
+        };
+
+        const enterRunCommand = () => {
+          if (settled) return;
+          if (syncFallbackTimer) {
+            clearTimeout(syncFallbackTimer);
+            syncFallbackTimer = null;
+          }
+          if (pagingFallbackTimer) {
+            clearTimeout(pagingFallbackTimer);
+            pagingFallbackTimer = null;
+          }
+          phase = 'run_command';
+          commandOutput = '';
+          lastActivity = Date.now();
           stream.write(command + '\r\n');
-          commandSent = true;
-        } else if (ANY_PROMPT_REGEX.test(output.slice(-128)) && !commandComplete) {
-          clearTimeout(timeout);
-          commandComplete = true;
-          stream.removeListener('data', dataHandler);
-          resolve({ success: true, output: output.trim() });
-        }
-      };
+        };
 
-      stream.on('data', dataHandler);
-      stream.write('\r\n');
-    });
+        const enterDisablePagingOrRun = () => {
+          if (settled) return;
+          if (syncFallbackTimer) {
+            clearTimeout(syncFallbackTimer);
+            syncFallbackTimer = null;
+          }
+          if (!session.pagingDisabled) {
+            phase = 'disable_paging';
+            phaseBuf = '';
+            stream.write('terminal length 0\r\n');
+            pagingFallbackTimer = setTimeout(() => {
+              session.pagingDisabled = true;
+              enterRunCommand();
+            }, 2000);
+            pagingFallbackTimer.unref?.();
+          } else {
+            enterRunCommand();
+          }
+        };
+
+        const onData = (data) => {
+          const chunk = data.toString();
+          lastActivity = Date.now();
+
+          if (phase === 'sync_prompt') {
+            phaseBuf += chunk;
+            const tail = this._stripTerminalNoise(phaseBuf).slice(-160);
+            if (ANY_PROMPT_REGEX.test(tail)) {
+              if (syncDebounceTimer) clearTimeout(syncDebounceTimer);
+              syncDebounceTimer = setTimeout(() => {
+                enterDisablePagingOrRun();
+              }, 80);
+              syncDebounceTimer.unref?.();
+            }
+            return;
+          }
+
+          if (phase === 'disable_paging') {
+            phaseBuf += chunk;
+            const tail = this._stripTerminalNoise(phaseBuf).slice(-160);
+            if (ANY_PROMPT_REGEX.test(tail)) {
+              session.pagingDisabled = true;
+              enterRunCommand();
+            }
+            return;
+          }
+
+          if (phase === 'run_command') {
+            commandOutput += chunk;
+
+            if (/--\s*More\s*--/i.test(chunk)) {
+              if (settleTimer) {
+                clearTimeout(settleTimer);
+                settleTimer = null;
+              }
+              stream.write(' ');
+              return;
+            }
+
+            const cleanOutput = this._stripTerminalNoise(commandOutput);
+            const tail = cleanOutput.slice(-160);
+
+            if (!cleanOutput.includes('\n')) {
+              return;
+            }
+
+            if (isConfigCmd) {
+              if (
+                (CLI_ERROR_REGEX.test(cleanOutput) ||
+                  /startup-config is not present/i.test(cleanOutput)) &&
+                ANY_PROMPT_REGEX.test(tail)
+              ) {
+                finishResolve({ success: true, output: commandOutput.trim() });
+                return;
+              }
+
+              if (/(?:^|\n)end\n/.test(cleanOutput) && PRIV_PROMPT_REGEX.test(tail)) {
+                finishResolve({ success: true, output: commandOutput.trim() });
+                return;
+              }
+
+              if (
+                PRIV_PROMPT_REGEX.test(tail) &&
+                cleanOutput.trim().length > command.length + 10
+              ) {
+                if (settleTimer) clearTimeout(settleTimer);
+                settleTimer = setTimeout(() => {
+                  finishResolve({ success: true, output: commandOutput.trim() });
+                }, 1000);
+                settleTimer.unref?.();
+              }
+            } else if (ANY_PROMPT_REGEX.test(tail)) {
+              if (settleTimer) clearTimeout(settleTimer);
+              settleTimer = setTimeout(() => {
+                finishResolve({ success: true, output: commandOutput.trim() });
+              }, 150);
+              settleTimer.unref?.();
+            }
+          }
+        };
+
+        const onError = (error) => {
+          finishReject(new Error(`Persistent SSH stream error: ${error.message}`));
+        };
+
+        const onClose = () => {
+          if (settled) return;
+          if (phase === 'run_command' && commandOutput.trim()) {
+            finishResolve({ success: true, output: commandOutput.trim() });
+          } else {
+            finishReject(new Error('Persistent SSH stream closed unexpectedly'));
+          }
+        };
+
+        hardTimeout = setTimeout(() => {
+          if (phase === 'run_command' && commandOutput.trim()) {
+            finishResolve({ success: true, output: commandOutput.trim() });
+          } else {
+            finishReject(new Error('Persistent SSH command timeout after 90 seconds'));
+          }
+        }, 90000);
+        hardTimeout.unref?.();
+
+        inactivityInterval = setInterval(() => {
+          if (phase === 'run_command' && commandOutput.length > 0 && Date.now() - lastActivity > 15000) {
+            finishResolve({ success: true, output: commandOutput.trim() });
+          }
+        }, 2000);
+        inactivityInterval.unref?.();
+
+        syncFallbackTimer = setTimeout(() => {
+          if (!settled && phase === 'sync_prompt') {
+            enterDisablePagingOrRun();
+          }
+        }, 3000);
+        syncFallbackTimer.unref?.();
+
+        stream.on('data', onData);
+        stream.on('error', onError);
+        stream.on('close', onClose);
+        stream.write('\r\n');
+      });
+    } finally {
+      session.busy = false;
+    }
   }
 
   healthCheckSessions() {
@@ -1136,16 +1463,92 @@ export class SSHService {
     }
   }
 
-  _cleanRetrievedConfig(rawOutput, startMarkers) {
-    const lines = String(rawOutput || '').split('\n');
+  _stripTerminalNoise(raw) {
+    return String(raw || '')
+      .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '')
+      .replace(/\u001b\][^\u0007]*(?:\u0007|\u001b\\)/g, '')
+      .replace(/[ \t]*--\s*More\s*--[ \t\u0008]*\r?/gi, '')
+      .replace(/\u0008/g, '')
+      .replace(/\r\n/g, '\n')
+      .replace(/\r/g, '\n');
+  }
+
+  _validateRetrievedConfig(config, kind = 'running-config') {
+    const trimmed = String(config || '').trim();
+    if (!trimmed) {
+      return { valid: false, reason: `Retrieved ${kind} is empty` };
+    }
+
+    if (/startup-config is not present/i.test(trimmed)) {
+      return {
+        valid: false,
+        reason: 'Startup configuration is not present on device (save config with write memory first)',
+      };
+    }
+
+    const lines = trimmed
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+
+    if (lines.length <= 5 && CLI_ERROR_REGEX.test(trimmed)) {
+      return { valid: false, reason: `Device returned CLI error: ${lines[0]}` };
+    }
+
+    if (lines.length <= 2 && lines.every((l) => ANY_PROMPT_REGEX.test(l))) {
+      return {
+        valid: false,
+        reason: 'Captured only device CLI prompt instead of configuration output',
+      };
+    }
+
+    const hasStructure =
+      lines.length >= 3 ||
+      /(?:^|\n)\s*(?:version\s+|hostname\s+|interface\s+|vlan\s+|ip\s+|line\s+|service\s+|boot|Building configuration|Current configuration|Using\s+\d+|end\b)/i.test(
+        trimmed
+      );
+
+    if (trimmed.length >= 25 && hasStructure) {
+      return { valid: true };
+    }
+
+    return {
+      valid: false,
+      reason: `Retrieved ${kind} appears truncated or invalid (${trimmed.length} bytes, ${lines.length} lines)`,
+    };
+  }
+
+  _closePersistentSession(sessionKey) {
+    const session = this.persistentSessions.get(sessionKey);
+    if (!session) return;
+    this.persistentSessions.delete(sessionKey);
+    try {
+      session.privilegedStream?.end?.();
+    } catch {
+      // ignore stream cleanup error
+    }
+    try {
+      session.connection?.end?.();
+    } catch {
+      // ignore connection cleanup error
+    }
+  }
+
+  _cleanRetrievedConfig(rawOutput, startMarkers = []) {
+    const normalized = this._stripTerminalNoise(rawOutput);
+    const lines = normalized.split('\n');
     let configStart = -1;
     let configEnd = lines.length;
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i].trim();
+      if (!line) continue;
+      if (/^(?:terminal length 0|show running-config|show startup-config)$/i.test(line)) {
+        continue;
+      }
       if (
         startMarkers.some((m) => line.includes(m)) ||
-        (line.startsWith('version ') && /^\s*version\s+\d+/.test(line)) ||
+        /^version\s+\d+/i.test(line) ||
         line.startsWith('!') ||
         line.startsWith('service ') ||
         line.startsWith('hostname ')
@@ -1159,30 +1562,30 @@ export class SSHService {
       const line = lines[i].trim();
       if (
         line &&
-        !/^[\w.-]+[>#]\s*$/.test(line) &&
+        !/^[\w.-]+(?:\(config[^)]*\))?[#>]\s*$/.test(line) &&
         !line.includes('terminal length') &&
         !line.includes('show running-config') &&
         !line.includes('show startup-config') &&
         !line.includes('Building configuration') &&
-        (line.startsWith('end') ||
+        (line === 'end' ||
           line.startsWith('!') ||
           line.includes('=') ||
           /^\s*\w+/.test(line) ||
-          line.startsWith(' '))
+          lines[i].startsWith(' '))
       ) {
         configEnd = i + 1;
         break;
       }
     }
 
-    const sliced = configStart > -1 ? lines.slice(configStart, configEnd).join('\n') : rawOutput;
+    const sliced = configStart > -1 ? lines.slice(configStart, configEnd).join('\n') : normalized;
 
     return sliced
       .split('\n')
       .filter((line) => {
         const trimmed = line.trim();
         return !(
-          /^[\w.-]+[>#]\s*$/.test(trimmed) ||
+          /^[\w.-]+(?:\(config[^)]*\))?[#>]\s*$/.test(trimmed) ||
           trimmed === 'terminal length 0' ||
           trimmed === 'show running-config' ||
           trimmed === 'show startup-config' ||
@@ -1205,17 +1608,37 @@ export class SSHService {
       const sessionKey = `${deviceId}_persistent`;
       const existingSession = this.persistentSessions.get(sessionKey);
 
-      if (existingSession && this.isSessionValid(existingSession)) {
-        const result = await this.executeCommandOnPersistentSession(
-          existingSession,
-          'show running-config'
-        );
-        return {
-          success: true,
-          config: result.output,
-          size: result.output.length,
-          sessionReused: true,
-        };
+      if (existingSession && this.isSessionValid(existingSession) && !existingSession.busy) {
+        try {
+          const result = await this.executeCommandOnPersistentSession(
+            existingSession,
+            'show running-config'
+          );
+          const config = this._cleanRetrievedConfig(result.output, [
+            'Building configuration',
+            'Current configuration',
+          ]);
+          const validation = this._validateRetrievedConfig(config, 'running-config');
+
+          if (validation.valid) {
+            return {
+              success: true,
+              config,
+              size: Buffer.byteLength(config, 'utf8'),
+              sessionReused: true,
+            };
+          }
+
+          console.warn(
+            `⚠️ Persistent session returned invalid/truncated running-config for ${deviceConfig.ip_address} (${validation.reason}); closing session and retrying on fresh SSH connection`
+          );
+          this._closePersistentSession(sessionKey);
+        } catch (persistentErr) {
+          console.warn(
+            `⚠️ Persistent session failed to fetch running-config for ${deviceConfig.ip_address} (${persistentErr.message}); closing session and falling back to fresh SSH connection`
+          );
+          this._closePersistentSession(sessionKey);
+        }
       }
 
       this.disconnect(deviceId);
@@ -1233,6 +1656,11 @@ export class SSHService {
         'Building configuration',
         'Current configuration',
       ]);
+
+      const validation = this._validateRetrievedConfig(config, 'running-config');
+      if (!validation.valid) {
+        throw new Error(validation.reason);
+      }
 
       if (process.env.SSH_DEBUG === 'true') {
         console.log(
@@ -1256,7 +1684,9 @@ export class SSHService {
 
       if (
         retryCount < maxRetries &&
-        /timeout|Connection|ECONNRESET|ECONNABORTED|Failed to create shell|EPIPE/i.test(error.message)
+        /timeout|Connection|ECONNRESET|ECONNABORTED|Failed to create shell|EPIPE|truncated|empty|prompt/i.test(
+          error.message
+        )
       ) {
         return this.getRunningConfig(deviceConfig, retryCount + 1);
       }
@@ -1290,6 +1720,11 @@ export class SSHService {
         'Current configuration',
       ]);
 
+      const validation = this._validateRetrievedConfig(config, 'startup-config');
+      if (!validation.valid) {
+        throw new Error(validation.reason);
+      }
+
       return {
         success: true,
         config,
@@ -1304,7 +1739,10 @@ export class SSHService {
 
       if (
         retryCount < maxRetries &&
-        /timeout|Connection|ECONNRESET|ECONNABORTED|Failed to create shell|EPIPE/i.test(error.message)
+        !/not present/i.test(error.message) &&
+        /timeout|Connection|ECONNRESET|ECONNABORTED|Failed to create shell|EPIPE|truncated|empty|prompt/i.test(
+          error.message
+        )
       ) {
         return this.getStartupConfig(deviceConfig, retryCount + 1);
       }

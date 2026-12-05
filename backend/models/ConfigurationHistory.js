@@ -1,5 +1,22 @@
 import { getSupabaseClient, isValidUuid } from '../lib/supabase.js';
 
+let warnedMissingM1Columns = false;
+
+function isMissingColumnError(error, keywords = []) {
+  if (!error) return false;
+  if (error.code === 'PGRST204' || error.code === '42703') return true;
+  return keywords.some((kw) => error.message?.includes(kw));
+}
+
+function warnMissingM1Once() {
+  if (!warnedMissingM1Columns) {
+    warnedMissingM1Columns = true;
+    console.warn(
+      '⚠️ Milestone 1 columns (workspace_id / approval_*) missing on configuration_histories; using legacy fallback. Run backend/supabase/migration_production_m1.sql.'
+    );
+  }
+}
+
 function toNullableNumber(value) {
   if (value === null || value === undefined) return null;
   const num = Number(value);
@@ -11,13 +28,18 @@ export function formatConfig(row) {
   return {
     id: row.id,
     _id: row.id,
-    userId: row.user_id,
+    workspaceId: row.workspace_id || 'default',
+    userId: row.user_id ?? null,
     device_id: row.device_id,
     prompt: row.prompt,
     generated_config: row.generated_config ?? null,
     deployment_config: row.deployment_config ?? null,
     deployed_config: row.deployed_config ?? null,
     status: row.status || 'generated',
+    approval_status: row.approval_status || 'not_required',
+    approved_by: row.approved_by ?? null,
+    approved_at: row.approved_at ?? null,
+    approval_note: row.approval_note ?? null,
     ai_model: row.ai_model || 'gemini-4-hydrogen',
     config_type: row.config_type || 'cli',
     execution_time: row.execution_time ?? null,
@@ -42,14 +64,19 @@ export function formatConfig(row) {
 export async function create(data) {
   const supabase = getSupabaseClient();
   const now = Date.now();
-  const payload = {
-    user_id: data.userId,
+  let payload = {
+    workspace_id: data.workspaceId || 'default',
+    user_id: data.userId ?? null,
     device_id: data.device_id,
     prompt: data.prompt,
     generated_config: data.generated_config ?? null,
     deployment_config: data.deployment_config ?? null,
     deployed_config: data.deployed_config ?? null,
     status: data.status || 'generated',
+    approval_status: data.approval_status || 'not_required',
+    approved_by: data.approved_by ?? null,
+    approved_at: data.approved_at ?? null,
+    approval_note: data.approval_note ?? null,
     ai_model: data.ai_model || 'gemini-4-hydrogen',
     config_type: data.config_type || 'cli',
     execution_time: data.execution_time ?? null,
@@ -78,11 +105,32 @@ export async function create(data) {
 
   if (
     error &&
-    (error.code === 'PGRST204' ||
-      error.code === '42703' ||
-      error.message?.includes('pre_change_backup_id') ||
-      error.message?.includes('rollback_checkpoint'))
+    isMissingColumnError(error, [
+      'workspace_id',
+      'approval_status',
+      'approved_by',
+      'approved_at',
+      'approval_note',
+    ])
   ) {
+    warnMissingM1Once();
+    const {
+      workspace_id: _ws,
+      approval_status: _as,
+      approved_by: _ab,
+      approved_at: _aa,
+      approval_note: _an,
+      ...withoutM1
+    } = payload;
+    payload = withoutM1;
+    ({ data: created, error } = await supabase
+      .from('configuration_histories')
+      .insert(payload)
+      .select('*')
+      .single());
+  }
+
+  if (error && isMissingColumnError(error, ['pre_change_backup_id', 'rollback_checkpoint'])) {
     console.warn(
       '⚠️ Package B columns missing on configuration_histories; retrying insert without pre_change_backup_id/rollback_checkpoint. Run backend/supabase/migration_package_b.sql.'
     );
@@ -111,6 +159,27 @@ export async function findById(id) {
   return formatConfig(data);
 }
 
+export async function findOneByWorkspace(id, workspaceId = 'default', { status } = {}) {
+  if (!isValidUuid(id) || !workspaceId) return null;
+  const supabase = getSupabaseClient();
+
+  const buildQuery = (withWorkspace) => {
+    let q = supabase.from('configuration_histories').select('*').eq('id', id);
+    if (withWorkspace) q = q.eq('workspace_id', workspaceId);
+    if (status) q = q.eq('status', status);
+    return q.maybeSingle();
+  };
+
+  let { data, error } = await buildQuery(true);
+  if (error && isMissingColumnError(error, ['workspace_id'])) {
+    warnMissingM1Once();
+    ({ data, error } = await buildQuery(false));
+  }
+
+  if (error) throw error;
+  return formatConfig(data);
+}
+
 export async function findOneByUser(id, userId, { status } = {}) {
   if (!isValidUuid(id) || !isValidUuid(userId)) return null;
   const supabase = getSupabaseClient();
@@ -129,6 +198,38 @@ export async function findOneByUser(id, userId, { status } = {}) {
   return formatConfig(data);
 }
 
+export async function findByDeviceInWorkspace(
+  deviceId,
+  workspaceId = 'default',
+  { limit = 20, offset = 0 } = {}
+) {
+  if (!isValidUuid(deviceId) || !workspaceId) return [];
+  const supabase = getSupabaseClient();
+  const parsedLimit = Math.max(1, parseInt(limit) || 20);
+  const parsedOffset = Math.max(0, parseInt(offset) || 0);
+
+  let { data, error } = await supabase
+    .from('configuration_histories')
+    .select('*')
+    .eq('device_id', deviceId)
+    .eq('workspace_id', workspaceId)
+    .order('created_at', { ascending: false })
+    .range(parsedOffset, parsedOffset + parsedLimit - 1);
+
+  if (error && isMissingColumnError(error, ['workspace_id'])) {
+    warnMissingM1Once();
+    ({ data, error } = await supabase
+      .from('configuration_histories')
+      .select('*')
+      .eq('device_id', deviceId)
+      .order('created_at', { ascending: false })
+      .range(parsedOffset, parsedOffset + parsedLimit - 1));
+  }
+
+  if (error) throw error;
+  return (data || []).map(formatConfig);
+}
+
 export async function findByDevice(deviceId, userId, { limit = 20, offset = 0 } = {}) {
   if (!isValidUuid(deviceId) || !isValidUuid(userId)) return [];
   const supabase = getSupabaseClient();
@@ -145,6 +246,38 @@ export async function findByDevice(deviceId, userId, { limit = 20, offset = 0 } 
 
   if (error) throw error;
   return (data || []).map(formatConfig);
+}
+
+export async function findAllByWorkspace(
+  workspaceId = 'default',
+  { status, approvalStatus, limit = 50, offset = 0 } = {}
+) {
+  if (!workspaceId) return { configurations: [], total: 0 };
+  const supabase = getSupabaseClient();
+  const parsedLimit = Math.max(1, parseInt(limit) || 50);
+  const parsedOffset = Math.max(0, parseInt(offset) || 0);
+
+  const buildQuery = (withM1Cols) => {
+    let q = supabase.from('configuration_histories').select('*', { count: 'exact' });
+    if (withM1Cols) q = q.eq('workspace_id', workspaceId);
+    if (status) q = q.eq('status', status);
+    if (withM1Cols && approvalStatus) q = q.eq('approval_status', approvalStatus);
+    return q
+      .order('created_at', { ascending: false })
+      .range(parsedOffset, parsedOffset + parsedLimit - 1);
+  };
+
+  let { data, count, error } = await buildQuery(true);
+  if (error && isMissingColumnError(error, ['workspace_id', 'approval_status'])) {
+    warnMissingM1Once();
+    ({ data, count, error } = await buildQuery(false));
+  }
+
+  if (error) throw error;
+  return {
+    configurations: (data || []).map(formatConfig),
+    total: count ?? 0,
+  };
 }
 
 export async function findAllByUser(userId, { status, limit = 50, offset = 0 } = {}) {
@@ -173,27 +306,40 @@ export async function findAllByUser(userId, { status, limit = 50, offset = 0 } =
   };
 }
 
-export async function findLatestDeployedByDevice(deviceId, { userId, excludeId } = {}) {
+export async function findLatestDeployedByDevice(
+  deviceId,
+  { workspaceId, userId, excludeId } = {}
+) {
   if (!isValidUuid(deviceId)) return null;
   const supabase = getSupabaseClient();
 
-  let query = supabase
-    .from('configuration_histories')
-    .select('*')
-    .eq('device_id', deviceId)
-    .eq('status', 'deployed');
+  const buildQuery = (withWorkspace) => {
+    let q = supabase
+      .from('configuration_histories')
+      .select('*')
+      .eq('device_id', deviceId)
+      .eq('status', 'deployed');
 
-  if (userId && isValidUuid(userId)) {
-    query = query.eq('user_id', userId);
-  }
-  if (excludeId && isValidUuid(excludeId)) {
-    query = query.neq('id', excludeId);
-  }
+    if (withWorkspace && workspaceId) {
+      q = q.eq('workspace_id', workspaceId);
+    } else if (!workspaceId && userId && isValidUuid(userId)) {
+      q = q.eq('user_id', userId);
+    }
+    if (excludeId && isValidUuid(excludeId)) {
+      q = q.neq('id', excludeId);
+    }
 
-  const { data, error } = await query
-    .order('deployed_at', { ascending: false, nullsFirst: false })
-    .order('created_at', { ascending: false })
-    .limit(1);
+    return q
+      .order('deployed_at', { ascending: false, nullsFirst: false })
+      .order('created_at', { ascending: false })
+      .limit(1);
+  };
+
+  let { data, error } = await buildQuery(Boolean(workspaceId));
+  if (error && workspaceId && isMissingColumnError(error, ['workspace_id'])) {
+    warnMissingM1Once();
+    ({ data, error } = await buildQuery(false));
+  }
 
   if (error) throw error;
   return data && data.length > 0 ? formatConfig(data[0]) : null;
@@ -236,6 +382,27 @@ export async function findStatsByDeviceIds(deviceIds) {
   return statsMap;
 }
 
+export async function findAnalyticsSinceByWorkspace(workspaceId = 'default', dateThreshold) {
+  if (!workspaceId) return [];
+  const supabase = getSupabaseClient();
+  let { data, error } = await supabase
+    .from('configuration_histories')
+    .select('device_id, status, execution_time')
+    .eq('workspace_id', workspaceId)
+    .gte('created_at', Number(dateThreshold));
+
+  if (error && isMissingColumnError(error, ['workspace_id'])) {
+    warnMissingM1Once();
+    ({ data, error } = await supabase
+      .from('configuration_histories')
+      .select('device_id, status, execution_time')
+      .gte('created_at', Number(dateThreshold)));
+  }
+
+  if (error) throw error;
+  return data || [];
+}
+
 export async function findAnalyticsSince(userId, dateThreshold) {
   if (!isValidUuid(userId)) return [];
   const supabase = getSupabaseClient();
@@ -252,7 +419,7 @@ export async function findAnalyticsSince(userId, dateThreshold) {
 export async function updateById(id, updates) {
   if (!isValidUuid(id)) return null;
   const supabase = getSupabaseClient();
-  const payload = { ...updates, updated_at: Date.now() };
+  let payload = { ...updates, updated_at: Date.now() };
 
   let { data, error } = await supabase
     .from('configuration_histories')
@@ -263,11 +430,33 @@ export async function updateById(id, updates) {
 
   if (
     error &&
-    (error.code === 'PGRST204' ||
-      error.code === '42703' ||
-      error.message?.includes('pre_change_backup_id') ||
-      error.message?.includes('rollback_checkpoint'))
+    isMissingColumnError(error, [
+      'approval_status',
+      'approved_by',
+      'approved_at',
+      'approval_note',
+      'workspace_id',
+    ])
   ) {
+    warnMissingM1Once();
+    const {
+      workspace_id: _ws,
+      approval_status: _as,
+      approved_by: _ab,
+      approved_at: _aa,
+      approval_note: _an,
+      ...withoutM1
+    } = payload;
+    payload = withoutM1;
+    ({ data, error } = await supabase
+      .from('configuration_histories')
+      .update(payload)
+      .eq('id', id)
+      .select('*')
+      .maybeSingle());
+  }
+
+  if (error && isMissingColumnError(error, ['pre_change_backup_id', 'rollback_checkpoint'])) {
     console.warn(
       '⚠️ Package B columns missing on configuration_histories; retrying update without pre_change_backup_id/rollback_checkpoint. Run backend/supabase/migration_package_b.sql.'
     );
@@ -275,6 +464,33 @@ export async function updateById(id, updates) {
     ({ data, error } = await supabase
       .from('configuration_histories')
       .update(legacyPayload)
+      .eq('id', id)
+      .select('*')
+      .maybeSingle());
+  }
+
+  if (error) throw error;
+  return formatConfig(data);
+}
+
+export async function updateByIdAndWorkspace(id, workspaceId = 'default', updates) {
+  if (!isValidUuid(id) || !workspaceId) return null;
+  const supabase = getSupabaseClient();
+  const payload = { ...updates, updated_at: Date.now() };
+
+  let { data, error } = await supabase
+    .from('configuration_histories')
+    .update(payload)
+    .eq('id', id)
+    .eq('workspace_id', workspaceId)
+    .select('*')
+    .maybeSingle();
+
+  if (error && isMissingColumnError(error, ['workspace_id'])) {
+    warnMissingM1Once();
+    ({ data, error } = await supabase
+      .from('configuration_histories')
+      .update(payload)
       .eq('id', id)
       .select('*')
       .maybeSingle());
@@ -299,6 +515,32 @@ export async function updateByIdAndUser(id, userId, updates) {
   return formatConfig(data);
 }
 
+export async function deleteByIdAndWorkspace(id, workspaceId = 'default') {
+  if (!isValidUuid(id) || !workspaceId) return null;
+  const supabase = getSupabaseClient();
+
+  let { data, error } = await supabase
+    .from('configuration_histories')
+    .delete()
+    .eq('id', id)
+    .eq('workspace_id', workspaceId)
+    .select('id, device_id')
+    .maybeSingle();
+
+  if (error && isMissingColumnError(error, ['workspace_id'])) {
+    warnMissingM1Once();
+    ({ data, error } = await supabase
+      .from('configuration_histories')
+      .delete()
+      .eq('id', id)
+      .select('id, device_id')
+      .maybeSingle());
+  }
+
+  if (error) throw error;
+  return data;
+}
+
 export async function deleteByIdAndUser(id, userId) {
   if (!isValidUuid(id) || !isValidUuid(userId)) return null;
   const supabase = getSupabaseClient();
@@ -318,13 +560,19 @@ export default {
   formatConfig,
   create,
   findById,
+  findOneByWorkspace,
   findOneByUser,
+  findByDeviceInWorkspace,
   findByDevice,
+  findAllByWorkspace,
   findAllByUser,
   findLatestDeployedByDevice,
   findStatsByDeviceIds,
+  findAnalyticsSinceByWorkspace,
   findAnalyticsSince,
   updateById,
+  updateByIdAndWorkspace,
   updateByIdAndUser,
+  deleteByIdAndWorkspace,
   deleteByIdAndUser,
 };

@@ -2,7 +2,31 @@ import dotenv from 'dotenv';
 
 dotenv.config();
 
+function parseCsvList(value) {
+  if (!value || typeof value !== 'string') return [];
+  return value
+    .split(',')
+    .map((item) => item.trim().toLowerCase())
+    .filter(Boolean);
+}
+
 const supabaseUrl = process.env.SUPABASE_URL || '';
+const nodeEnv = process.env.NODE_ENV || 'development';
+
+const corsOrigins = Array.from(
+  new Set(
+    process.env.FRONTEND_URL
+      ? [
+          process.env.FRONTEND_URL,
+          ...(process.env.ADDITIONAL_ORIGINS
+            ? process.env.ADDITIONAL_ORIGINS.split(',').map((o) => o.trim()).filter(Boolean)
+            : []),
+          'http://localhost:5173',
+          'http://localhost:3000',
+        ]
+      : ['http://localhost:5173', 'http://localhost:3000']
+  )
+);
 
 export const config = {
   // Supabase Configuration
@@ -27,18 +51,34 @@ export const config = {
   // Server Configuration
   server: {
     port: process.env.PORT || 3001,
-    nodeEnv: process.env.NODE_ENV || 'development',
+    nodeEnv,
   },
 
-  // Authentication Configuration
+  // Authentication & RBAC Configuration
   auth: {
     googleClientId: process.env.GOOGLE_CLIENT_ID,
     googleClientSecret: process.env.GOOGLE_CLIENT_SECRET,
     googleCallbackUrl: process.env.GOOGLE_CALLBACK_URL || 'http://localhost:3001/api/auth/google/callback',
     frontendUrl: process.env.FRONTEND_URL || 'http://localhost:5173',
     jwtSecret: process.env.JWT_SECRET || 'your-super-secret-jwt-key-change-in-production',
-    jwtExpiresIn: process.env.JWT_EXPIRES_IN || '7d',
-    sessionSecret: process.env.SESSION_SECRET || 'your-session-secret-change-in-production',
+    jwtExpiresIn: process.env.JWT_EXPIRES_IN || '15m',
+    refreshTokenExpiresDays: Math.max(
+      1,
+      parseInt(process.env.REFRESH_TOKEN_EXPIRES_DAYS || '30', 10) || 30
+    ),
+    cookieSecret:
+      process.env.COOKIE_SECRET ||
+      process.env.SESSION_SECRET ||
+      process.env.JWT_SECRET ||
+      'your-cookie-secret-change-in-production',
+    refreshCookieName: process.env.REFRESH_COOKIE_NAME || 'netauto_rt',
+    oauthStateCookieName: 'netauto_oauth_state',
+    allowedEmailDomains: parseCsvList(process.env.ALLOWED_EMAIL_DOMAINS),
+    bootstrapAdminEmails: parseCsvList(process.env.BOOTSTRAP_ADMIN_EMAILS),
+    defaultNewUserRole:
+      process.env.DEFAULT_USER_ROLE || (nodeEnv === 'production' ? 'viewer' : 'operator'),
+    defaultWorkspaceId: process.env.DEFAULT_WORKSPACE_ID || 'default',
+    requireChangeApproval: process.env.REQUIRE_CHANGE_APPROVAL === 'true',
   },
 
   // Security Configuration
@@ -48,14 +88,7 @@ export const config = {
 
   // CORS Configuration
   cors: {
-    origin: process.env.FRONTEND_URL
-      ? [
-          process.env.FRONTEND_URL,
-          ...(process.env.ADDITIONAL_ORIGINS ? process.env.ADDITIONAL_ORIGINS.split(',') : []),
-          'http://localhost:5173',
-          'http://localhost:3000',
-        ]
-      : ['http://localhost:5173', 'http://localhost:3000'],
+    origin: corsOrigins,
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],

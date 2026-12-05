@@ -6,7 +6,7 @@ import ConfigurationBackup from '../models/ConfigurationBackup.js';
 import ConfigurationHistory from '../models/ConfigurationHistory.js';
 import AuditLog from '../models/AuditLog.js';
 import sshService from '../services/sshService.js';
-import { authenticateToken } from '../middleware/auth.js';
+import { authenticateToken, requireRole } from '../middleware/auth.js';
 import { getOrSetCache, invalidateCache, CacheKeys } from '../lib/cache.js';
 import { isValidUuid } from '../lib/supabase.js';
 import { getClientIp } from '../utils/logger.js';
@@ -27,11 +27,19 @@ const createBackupSchema = Joi.object({
   tags: Joi.array().items(Joi.string()).optional(),
 });
 
-// Helper function to fetch backups data
-async function fetchBackupsData(userId, device_id, backup_type, limit, offset, sort_by, sort_order) {
-  const userDevices = await Device.findAllSimpleByUser(userId);
-  const deviceMap = new Map(userDevices.map((d) => [d.id, d]));
-  const userDeviceIds = userDevices.map((d) => d.id);
+// Helper function to fetch workspace backups data
+async function fetchBackupsData(
+  workspaceId,
+  device_id,
+  backup_type,
+  limit,
+  offset,
+  sort_by,
+  sort_order
+) {
+  const workspaceDevices = await Device.findAllSimpleByWorkspace(workspaceId);
+  const deviceMap = new Map(workspaceDevices.map((d) => [d.id, d]));
+  const deviceIds = workspaceDevices.map((d) => d.id);
 
   if (device_id && !deviceMap.has(device_id)) {
     return {
@@ -41,7 +49,7 @@ async function fetchBackupsData(userId, device_id, backup_type, limit, offset, s
     };
   }
 
-  const { backups, total } = await ConfigurationBackup.findByDeviceIds(userDeviceIds, {
+  const { backups, total } = await ConfigurationBackup.findByDeviceIds(deviceIds, {
     deviceId: device_id,
     backupType: backup_type,
     limit,
@@ -73,7 +81,7 @@ async function fetchBackupsData(userId, device_id, backup_type, limit, offset, s
   };
 }
 
-// GET /api/backups - Get all backups with filters
+// GET /api/backups - Get all workspace backups with filters (viewer+)
 router.get('/', async (req, res) => {
   try {
     const {
@@ -86,14 +94,14 @@ router.get('/', async (req, res) => {
       noCache,
     } = req.query;
 
-    const cacheKey = `backups:${req.userId}:${device_id || 'all'}:${backup_type || 'all'}:${limit}:${offset}:${sort_by}:${sort_order}`;
+    const cacheKey = `backups:${req.workspaceId}:${device_id || 'all'}:${backup_type || 'all'}:${limit}:${offset}:${sort_by}:${sort_order}`;
 
     if (noCache !== 'true') {
       const cachedData = await getOrSetCache(
         cacheKey,
         async () =>
           await fetchBackupsData(
-            req.userId,
+            req.workspaceId,
             device_id,
             backup_type,
             limit,
@@ -110,7 +118,7 @@ router.get('/', async (req, res) => {
     }
 
     const result = await fetchBackupsData(
-      req.userId,
+      req.workspaceId,
       device_id,
       backup_type,
       limit,
@@ -128,7 +136,7 @@ router.get('/', async (req, res) => {
   }
 });
 
-// GET /api/backups/device/:device_id - Get backups for specific device
+// GET /api/backups/device/:device_id - Get backups for specific device (viewer+)
 router.get('/device/:device_id', async (req, res) => {
   try {
     const { device_id } = req.params;
@@ -141,7 +149,7 @@ router.get('/device/:device_id', async (req, res) => {
       });
     }
 
-    const device = await Device.findOneByUser(device_id, req.userId);
+    const device = await Device.findOneByWorkspace(device_id, req.workspaceId);
     if (!device) {
       return res.status(404).json({
         success: false,
@@ -175,8 +183,8 @@ router.get('/device/:device_id', async (req, res) => {
   }
 });
 
-// GET /api/backups/test/:device_id - Test backup configuration retrieval
-router.get('/test/:device_id', async (req, res) => {
+// GET /api/backups/test/:device_id - Test backup configuration retrieval via SSH (operator+)
+router.get('/test/:device_id', requireRole('operator', 'approver', 'admin'), async (req, res) => {
   try {
     const { device_id } = req.params;
     if (!isValidUuid(device_id)) {
@@ -186,7 +194,7 @@ router.get('/test/:device_id', async (req, res) => {
       });
     }
 
-    const device = await Device.findOneByUser(device_id, req.userId);
+    const device = await Device.findOneByWorkspace(device_id, req.workspaceId);
     if (!device) {
       return res.status(404).json({
         success: false,
@@ -299,7 +307,7 @@ router.get('/test/:device_id', async (req, res) => {
   }
 });
 
-// GET /api/backups/:id/preview - Preview backup configuration content
+// GET /api/backups/:id/preview - Preview backup configuration content (viewer+)
 router.get('/:id/preview', async (req, res) => {
   try {
     const { id } = req.params;
@@ -319,7 +327,7 @@ router.get('/:id/preview', async (req, res) => {
       });
     }
 
-    const device = await Device.findOneByUser(backup.device_id, req.userId);
+    const device = await Device.findOneByWorkspace(backup.device_id, req.workspaceId);
     if (!device) {
       return res.status(404).json({
         success: false,
@@ -370,7 +378,7 @@ router.get('/:id/preview', async (req, res) => {
   }
 });
 
-// GET /api/backups/:id - Get specific backup
+// GET /api/backups/:id - Get specific backup (viewer+)
 router.get('/:id', async (req, res) => {
   try {
     const { id } = req.params;
@@ -394,7 +402,7 @@ router.get('/:id', async (req, res) => {
       });
     }
 
-    const device = await Device.findOneByUser(backup.device_id, req.userId);
+    const device = await Device.findOneByWorkspace(backup.device_id, req.workspaceId);
     if (!device) {
       return res.status(404).json({
         success: false,
@@ -421,8 +429,8 @@ router.get('/:id', async (req, res) => {
   }
 });
 
-// POST /api/backups - Create new backup
-router.post('/', async (req, res) => {
+// POST /api/backups - Create new manual backup (operator+)
+router.post('/', requireRole('operator', 'approver', 'admin'), async (req, res) => {
   try {
     const { error, value } = createBackupSchema.validate(req.body);
     if (error) {
@@ -443,7 +451,7 @@ router.post('/', async (req, res) => {
       });
     }
 
-    const device = await Device.findOneByUser(device_id, req.userId);
+    const device = await Device.findOneByWorkspace(device_id, req.workspaceId);
     if (!device) {
       return res.status(404).json({
         success: false,
@@ -484,15 +492,17 @@ router.post('/', async (req, res) => {
         config_type,
         file_size: (backupResult.runningConfigSize || 0) + (backupResult.startupConfigSize || 0),
         config_hash: configHash,
-        created_by: created_by || 'system',
+        created_by: created_by || req.user?.email || 'system',
         tags: tags || [],
         userId: req.userId,
+        workspaceId: req.workspaceId,
       });
 
-      invalidateCache(CacheKeys.backups(req.userId));
+      invalidateCache(CacheKeys.backups(req.workspaceId));
 
       await AuditLog.record({
         userId: req.userId,
+        workspaceId: req.workspaceId,
         deviceId: device.id,
         action: 'backup.create',
         resourceType: 'backup',
@@ -586,8 +596,8 @@ router.post('/', async (req, res) => {
   }
 });
 
-// POST /api/backups/:id/restore - Restore from backup
-router.post('/:id/restore', async (req, res) => {
+// POST /api/backups/:id/restore - Restore from backup (admin only)
+router.post('/:id/restore', requireRole('admin'), async (req, res) => {
   try {
     const { id } = req.params;
     const { restore_type = 'running', create_checkpoint = true } = req.body;
@@ -615,7 +625,7 @@ router.post('/:id/restore', async (req, res) => {
       });
     }
 
-    const device = await Device.findOneByUser(backup.device_id, req.userId);
+    const device = await Device.findOneByWorkspace(backup.device_id, req.workspaceId);
     if (!device) {
       return res.status(404).json({
         success: false,
@@ -650,6 +660,7 @@ router.post('/:id/restore', async (req, res) => {
               created_by: 'system',
               is_restore_point: true,
               userId: req.userId,
+              workspaceId: req.workspaceId,
             });
             checkpointId = checkpoint.id;
           }
@@ -703,11 +714,14 @@ router.post('/:id/restore', async (req, res) => {
         );
       }
 
-      const lastDeployedConfig = await ConfigurationHistory.findLatestDeployedByDevice(device.id);
+      const lastDeployedConfig = await ConfigurationHistory.findLatestDeployedByDevice(device.id, {
+        workspaceId: req.workspaceId,
+      });
 
       const configHistory = await ConfigurationHistory.create({
         device_id: device.id,
         userId: req.userId,
+        workspaceId: req.workspaceId,
         prompt: `Configuration restored from backup: ${backup.backup_name}`,
         generated_config: configToRestore,
         deployed_config: restoreResult.output,
@@ -728,12 +742,13 @@ router.post('/:id/restore', async (req, res) => {
         });
       }
 
-      invalidateCache(CacheKeys.backups(req.userId));
-      invalidateCache(CacheKeys.configurations(req.userId));
-      invalidateCache(`configHistory:${req.userId}`);
+      invalidateCache(CacheKeys.backups(req.workspaceId));
+      invalidateCache(CacheKeys.configurations(req.workspaceId));
+      invalidateCache(`configHistory:${req.workspaceId}`);
 
       await AuditLog.record({
         userId: req.userId,
+        workspaceId: req.workspaceId,
         deviceId: device.id,
         action: 'backup.restore',
         resourceType: 'backup',
@@ -823,8 +838,8 @@ router.post('/:id/restore', async (req, res) => {
   }
 });
 
-// DELETE /api/backups/:id - Delete backup
-router.delete('/:id', async (req, res) => {
+// DELETE /api/backups/:id - Delete backup (admin only)
+router.delete('/:id', requireRole('admin'), async (req, res) => {
   try {
     const { id } = req.params;
     if (!isValidUuid(id)) {
@@ -842,7 +857,7 @@ router.delete('/:id', async (req, res) => {
       });
     }
 
-    const device = await Device.findOneByUser(backup.device_id, req.userId);
+    const device = await Device.findOneByWorkspace(backup.device_id, req.workspaceId);
     if (!device) {
       return res.status(404).json({
         success: false,
@@ -851,10 +866,11 @@ router.delete('/:id', async (req, res) => {
     }
 
     await ConfigurationBackup.deleteById(id);
-    invalidateCache(CacheKeys.backups(req.userId));
+    invalidateCache(CacheKeys.backups(req.workspaceId));
 
     await AuditLog.record({
       userId: req.userId,
+      workspaceId: req.workspaceId,
       deviceId: backup.device_id,
       action: 'backup.delete',
       resourceType: 'backup',
@@ -884,59 +900,63 @@ router.delete('/:id', async (req, res) => {
   }
 });
 
-// POST /api/backups/:id/set-restore-point - Mark backup as restore point
-router.post('/:id/set-restore-point', async (req, res) => {
-  try {
-    const { id } = req.params;
-    if (!isValidUuid(id)) {
-      return res.status(400).json({
+// POST /api/backups/:id/set-restore-point - Mark backup as restore point (operator+)
+router.post(
+  '/:id/set-restore-point',
+  requireRole('operator', 'approver', 'admin'),
+  async (req, res) => {
+    try {
+      const { id } = req.params;
+      if (!isValidUuid(id)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid backup ID format',
+        });
+      }
+
+      const existingBackup = await ConfigurationBackup.findById(id, { includeConfig: false });
+      if (!existingBackup) {
+        return res.status(404).json({
+          success: false,
+          message: 'Backup not found',
+        });
+      }
+
+      const device = await Device.findOneByWorkspace(existingBackup.device_id, req.workspaceId);
+      if (!device) {
+        return res.status(404).json({
+          success: false,
+          message: 'Backup not found',
+        });
+      }
+
+      const backup = await ConfigurationBackup.updateById(id, { is_restore_point: true });
+      if (!backup) {
+        return res.status(404).json({
+          success: false,
+          message: 'Backup not found',
+        });
+      }
+
+      invalidateCache(CacheKeys.backups(req.workspaceId));
+
+      res.json({
+        success: true,
+        message: 'Backup marked as restore point',
+        backup_name: backup.backup_name,
+      });
+    } catch (error) {
+      console.error('Error setting restore point:', error);
+      res.status(500).json({
         success: false,
-        message: 'Invalid backup ID format',
+        message: 'Failed to set restore point',
       });
     }
-
-    const existingBackup = await ConfigurationBackup.findById(id, { includeConfig: false });
-    if (!existingBackup) {
-      return res.status(404).json({
-        success: false,
-        message: 'Backup not found',
-      });
-    }
-
-    const device = await Device.findOneByUser(existingBackup.device_id, req.userId);
-    if (!device) {
-      return res.status(404).json({
-        success: false,
-        message: 'Backup not found',
-      });
-    }
-
-    const backup = await ConfigurationBackup.updateById(id, { is_restore_point: true });
-    if (!backup) {
-      return res.status(404).json({
-        success: false,
-        message: 'Backup not found',
-      });
-    }
-
-    invalidateCache(CacheKeys.backups(req.userId));
-
-    res.json({
-      success: true,
-      message: 'Backup marked as restore point',
-      backup_name: backup.backup_name,
-    });
-  } catch (error) {
-    console.error('Error setting restore point:', error);
-    res.status(500).json({
-      success: false,
-      message: 'Failed to set restore point',
-    });
   }
-});
+);
 
-// POST /api/backups/custom - Create backup with custom name and description
-router.post('/custom', async (req, res) => {
+// POST /api/backups/custom - Create backup with custom name and description (operator+)
+router.post('/custom', requireRole('operator', 'approver', 'admin'), async (req, res) => {
   try {
     const {
       device_id,
@@ -958,7 +978,7 @@ router.post('/custom', async (req, res) => {
       });
     }
 
-    const device = await Device.findOneByUser(device_id, req.userId);
+    const device = await Device.findOneByWorkspace(device_id, req.workspaceId);
     if (!device) {
       return res.status(404).json({
         success: false,
@@ -990,15 +1010,17 @@ router.post('/custom', async (req, res) => {
         (backupResult.runningConfigSize || 0) +
         (backup_type === 'both' ? backupResult.startupConfigSize || 0 : 0),
       config_hash: configHash,
-      created_by: 'user',
+      created_by: req.user?.email || 'user',
       tags: ['post-deploy', 'custom'],
       userId: req.userId,
+      workspaceId: req.workspaceId,
     });
 
-    invalidateCache(CacheKeys.backups(req.userId));
+    invalidateCache(CacheKeys.backups(req.workspaceId));
 
     await AuditLog.record({
       userId: req.userId,
+      workspaceId: req.workspaceId,
       deviceId: device.id,
       action: 'backup.create',
       resourceType: 'backup',

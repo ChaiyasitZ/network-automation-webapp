@@ -3,7 +3,7 @@ import Device from '../models/Device.js';
 import ConfigurationHistory from '../models/ConfigurationHistory.js';
 import AuditLog from '../models/AuditLog.js';
 import sshService from '../services/sshService.js';
-import { authenticateToken } from '../middleware/auth.js';
+import { authenticateToken, requireRole } from '../middleware/auth.js';
 import { getOrSetCache, invalidateCache, CacheKeys } from '../lib/cache.js';
 import { isValidUuid } from '../lib/supabase.js';
 import { deviceSchema, deviceUpdateSchema } from '../validators/deviceValidator.js';
@@ -14,15 +14,16 @@ const router = express.Router();
 // Apply authentication to all routes
 router.use(authenticateToken);
 
-// GET /api/devices - Get all devices
+// GET /api/devices - Get all workspace devices (viewer, operator, approver, admin)
 router.get('/', async (req, res) => {
   try {
     const { status, type, limit = 50, offset = 0, noCache } = req.query;
+    const workspaceId = req.workspaceId;
 
-    const cacheKey = `${CacheKeys.devices(req.userId)}:${status || 'all'}:${type || 'all'}:${limit}:${offset}`;
+    const cacheKey = `${CacheKeys.devices(workspaceId)}:${status || 'all'}:${type || 'all'}:${limit}:${offset}`;
 
     const fetchDevices = async () => {
-      const { devices, total } = await Device.findAllByUser(req.userId, {
+      const { devices, total } = await Device.findAllByWorkspace(workspaceId, {
         status,
         type,
         limit,
@@ -95,7 +96,7 @@ router.get('/sessions/stats', async (req, res) => {
 // GET /api/devices/stats/summary - Get devices summary statistics
 router.get('/stats/summary', async (req, res) => {
   try {
-    const stats = await Device.getSummaryStats(req.userId);
+    const stats = await Device.getSummaryStatsByWorkspace(req.workspaceId);
     res.json({
       success: true,
       stats,
@@ -109,10 +110,10 @@ router.get('/stats/summary', async (req, res) => {
   }
 });
 
-// GET /api/devices/ssh/status-all - Get SSH status for all devices
+// GET /api/devices/ssh/status-all - Get SSH status for all workspace devices
 router.get('/ssh/status-all', async (req, res) => {
   try {
-    const devices = await Device.findAllSimpleByUser(req.userId);
+    const devices = await Device.findAllSimpleByWorkspace(req.workspaceId);
 
     const statusList = devices.map((device) => {
       const sessionKey = `${device.id}_persistent`;
@@ -153,7 +154,7 @@ router.get('/:id', async (req, res) => {
       });
     }
 
-    const device = await Device.findOneByUser(id, req.userId);
+    const device = await Device.findOneByWorkspace(id, req.workspaceId);
     if (!device) {
       return res.status(404).json({
         success: false,
@@ -174,8 +175,8 @@ router.get('/:id', async (req, res) => {
   }
 });
 
-// POST /api/devices - Create new device
-router.post('/', async (req, res) => {
+// POST /api/devices - Create new device (admin only)
+router.post('/', requireRole('admin'), async (req, res) => {
   try {
     const { error, value } = deviceSchema.validate(req.body);
 
@@ -189,27 +190,35 @@ router.post('/', async (req, res) => {
       });
     }
 
-    const existingDevice = await Device.findDuplicateIp(req.userId, value.ip_address);
+    const existingDevice = await Device.findDuplicateIpInWorkspace(
+      req.workspaceId,
+      value.ip_address
+    );
     if (existingDevice) {
       return res.status(400).json({
         success: false,
-        message: 'Device with this IP address already exists',
+        message: 'Device with this IP address already exists in this workspace',
       });
     }
 
-    const existingName = await Device.findDuplicateName(req.userId, value.name);
+    const existingName = await Device.findDuplicateNameInWorkspace(req.workspaceId, value.name);
     if (existingName) {
       return res.status(400).json({
         success: false,
-        message: 'Device with this name already exists',
+        message: 'Device with this name already exists in this workspace',
       });
     }
 
-    const device = await Device.create({ ...value, userId: req.userId });
-    invalidateCache(CacheKeys.devices(req.userId));
+    const device = await Device.create({
+      ...value,
+      userId: req.userId,
+      workspaceId: req.workspaceId,
+    });
+    invalidateCache(CacheKeys.devices(req.workspaceId));
 
     await AuditLog.record({
       userId: req.userId,
+      workspaceId: req.workspaceId,
       deviceId: device.id,
       action: 'device.create',
       resourceType: 'device',
@@ -246,8 +255,8 @@ router.post('/', async (req, res) => {
   }
 });
 
-// PUT /api/devices/:id - Update device
-router.put('/:id', async (req, res) => {
+// PUT /api/devices/:id - Update device (admin only)
+router.put('/:id', requireRole('admin'), async (req, res) => {
   try {
     const { id } = req.params;
     if (!isValidUuid(id)) {
@@ -275,26 +284,34 @@ router.put('/:id', async (req, res) => {
     }
 
     if (value.ip_address) {
-      const existingDevice = await Device.findDuplicateIp(req.userId, value.ip_address, id);
+      const existingDevice = await Device.findDuplicateIpInWorkspace(
+        req.workspaceId,
+        value.ip_address,
+        id
+      );
       if (existingDevice) {
         return res.status(400).json({
           success: false,
-          message: 'Device with this IP address already exists',
+          message: 'Device with this IP address already exists in this workspace',
         });
       }
     }
 
     if (value.name) {
-      const existingName = await Device.findDuplicateName(req.userId, value.name, id);
+      const existingName = await Device.findDuplicateNameInWorkspace(
+        req.workspaceId,
+        value.name,
+        id
+      );
       if (existingName) {
         return res.status(400).json({
           success: false,
-          message: 'Device with this name already exists',
+          message: 'Device with this name already exists in this workspace',
         });
       }
     }
 
-    const device = await Device.updateByIdAndUser(id, req.userId, value);
+    const device = await Device.updateByIdAndWorkspace(id, req.workspaceId, value);
     if (!device) {
       return res.status(404).json({
         success: false,
@@ -302,10 +319,11 @@ router.put('/:id', async (req, res) => {
       });
     }
 
-    invalidateCache(CacheKeys.devices(req.userId));
+    invalidateCache(CacheKeys.devices(req.workspaceId));
 
     await AuditLog.record({
       userId: req.userId,
+      workspaceId: req.workspaceId,
       deviceId: device.id,
       action: 'device.update',
       resourceType: 'device',
@@ -336,8 +354,8 @@ router.put('/:id', async (req, res) => {
   }
 });
 
-// DELETE /api/devices/:id - Delete device
-router.delete('/:id', async (req, res) => {
+// DELETE /api/devices/:id - Delete device (admin only)
+router.delete('/:id', requireRole('admin'), async (req, res) => {
   try {
     const { id } = req.params;
     if (!isValidUuid(id)) {
@@ -347,7 +365,7 @@ router.delete('/:id', async (req, res) => {
       });
     }
 
-    const device = await Device.deleteByIdAndUser(id, req.userId);
+    const device = await Device.deleteByIdAndWorkspace(id, req.workspaceId);
     if (!device) {
       return res.status(404).json({
         success: false,
@@ -355,10 +373,11 @@ router.delete('/:id', async (req, res) => {
       });
     }
 
-    invalidateCache(CacheKeys.devices(req.userId));
+    invalidateCache(CacheKeys.devices(req.workspaceId));
 
     await AuditLog.record({
       userId: req.userId,
+      workspaceId: req.workspaceId,
       deviceId: null,
       action: 'device.delete',
       resourceType: 'device',
@@ -397,7 +416,7 @@ router.get('/:id/status', async (req, res) => {
       });
     }
 
-    const device = await Device.findOneByUser(id, req.userId);
+    const device = await Device.findOneByWorkspace(id, req.workspaceId);
     if (!device) {
       return res.status(404).json({
         success: false,
@@ -427,8 +446,8 @@ router.get('/:id/status', async (req, res) => {
   }
 });
 
-// POST /api/devices/:id/test - Test SSH connection to device
-router.post('/:id/test', async (req, res) => {
+// POST /api/devices/:id/test - Test SSH connection to device (operator+)
+router.post('/:id/test', requireRole('operator', 'approver', 'admin'), async (req, res) => {
   try {
     const { id } = req.params;
     if (!isValidUuid(id)) {
@@ -438,7 +457,7 @@ router.post('/:id/test', async (req, res) => {
       });
     }
 
-    const device = await Device.findOneByUser(id, req.userId);
+    const device = await Device.findOneByWorkspace(id, req.workspaceId);
     if (!device) {
       return res.status(404).json({
         success: false,
@@ -469,8 +488,8 @@ router.post('/:id/test', async (req, res) => {
 
     const newStatus = testResult.success ? 'active' : 'error';
     try {
-      await Device.updateByIdAndUser(id, req.userId, { status: newStatus });
-      invalidateCache(CacheKeys.devices(req.userId));
+      await Device.updateByIdAndWorkspace(id, req.workspaceId, { status: newStatus });
+      invalidateCache(CacheKeys.devices(req.workspaceId));
     } catch (updateError) {
       console.warn('Failed to update device status:', updateError.message);
     }
@@ -493,8 +512,8 @@ router.post('/:id/test', async (req, res) => {
   }
 });
 
-// POST /api/devices/:id/ssh/connect - Connect SSH session
-router.post('/:id/ssh/connect', async (req, res) => {
+// POST /api/devices/:id/ssh/connect - Connect SSH session (operator+)
+router.post('/:id/ssh/connect', requireRole('operator', 'approver', 'admin'), async (req, res) => {
   try {
     const { id } = req.params;
     if (!isValidUuid(id)) {
@@ -504,7 +523,7 @@ router.post('/:id/ssh/connect', async (req, res) => {
       });
     }
 
-    const device = await Device.findOneByUser(id, req.userId);
+    const device = await Device.findOneByWorkspace(id, req.workspaceId);
     if (!device) {
       return res.status(404).json({
         success: false,
@@ -515,21 +534,22 @@ router.post('/:id/ssh/connect', async (req, res) => {
     console.log(`🔌 Connecting persistent SSH session to ${device.name} (${device.ip_address})`);
 
     try {
-      await Device.updateByIdAndUser(id, req.userId, { ssh_status: 'connecting' });
-      invalidateCache(CacheKeys.devices(req.userId));
+      await Device.updateByIdAndWorkspace(id, req.workspaceId, { ssh_status: 'connecting' });
+      invalidateCache(CacheKeys.devices(req.workspaceId));
 
       const session = await sshService.getOrCreatePersistentSession(device);
 
-      await Device.updateByIdAndUser(id, req.userId, {
+      await Device.updateByIdAndWorkspace(id, req.workspaceId, {
         status: 'active',
         ssh_status: 'connected',
         ssh_connected_at: new Date().toISOString(),
         ssh_session_id: session.sessionKey,
       });
-      invalidateCache(CacheKeys.devices(req.userId));
+      invalidateCache(CacheKeys.devices(req.workspaceId));
 
       await AuditLog.record({
         userId: req.userId,
+        workspaceId: req.workspaceId,
         deviceId: device.id,
         action: 'device.ssh_connect',
         resourceType: 'device',
@@ -558,11 +578,11 @@ router.post('/:id/ssh/connect', async (req, res) => {
         },
       });
     } catch (connectionError) {
-      await Device.updateByIdAndUser(id, req.userId, {
+      await Device.updateByIdAndWorkspace(id, req.workspaceId, {
         status: 'error',
         ssh_status: 'error',
       });
-      invalidateCache(CacheKeys.devices(req.userId));
+      invalidateCache(CacheKeys.devices(req.workspaceId));
 
       res.status(500).json({
         success: false,
@@ -579,70 +599,75 @@ router.post('/:id/ssh/connect', async (req, res) => {
   }
 });
 
-// POST /api/devices/:id/ssh/disconnect - Disconnect SSH session
-router.post('/:id/ssh/disconnect', async (req, res) => {
-  try {
-    const { id } = req.params;
-    if (!isValidUuid(id)) {
-      return res.status(400).json({
+// POST /api/devices/:id/ssh/disconnect - Disconnect SSH session (operator+)
+router.post(
+  '/:id/ssh/disconnect',
+  requireRole('operator', 'approver', 'admin'),
+  async (req, res) => {
+    try {
+      const { id } = req.params;
+      if (!isValidUuid(id)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid device ID format',
+        });
+      }
+
+      const device = await Device.findOneByWorkspace(id, req.workspaceId);
+      if (!device) {
+        return res.status(404).json({
+          success: false,
+          message: 'Device not found',
+        });
+      }
+
+      console.log(`🔌 Disconnecting SSH session from ${device.name} (${device.ip_address})`);
+
+      const sessionKey = `${id}_persistent`;
+      const session = sshService.persistentSessions?.get(sessionKey);
+      if (session) {
+        if (session.connection) session.connection.end();
+        sshService.persistentSessions.delete(sessionKey);
+      }
+
+      await Device.updateByIdAndWorkspace(id, req.workspaceId, {
+        status: 'inactive',
+        ssh_status: 'disconnected',
+        ssh_connected_at: null,
+        ssh_session_id: null,
+      });
+      invalidateCache(CacheKeys.devices(req.workspaceId));
+
+      await AuditLog.record({
+        userId: req.userId,
+        workspaceId: req.workspaceId,
+        deviceId: device.id,
+        action: 'device.ssh_disconnect',
+        resourceType: 'device',
+        resourceId: device.id,
+        status: 'success',
+        summary: `Disconnected SSH session from ${device.name}`,
+        details: {
+          device_name: device.name,
+          device_ip: device.ip_address,
+        },
+        ipAddress: getClientIp(req),
+        requestId: req.requestId,
+      });
+
+      res.json({
+        success: true,
+        message: `SSH session disconnected from ${device.name}`,
+      });
+    } catch (error) {
+      console.error('Error disconnecting SSH session:', error);
+      res.status(500).json({
         success: false,
-        message: 'Invalid device ID format',
+        message: 'Failed to disconnect SSH session',
       });
     }
-
-    const device = await Device.findOneByUser(id, req.userId);
-    if (!device) {
-      return res.status(404).json({
-        success: false,
-        message: 'Device not found',
-      });
-    }
-
-    console.log(`🔌 Disconnecting SSH session from ${device.name} (${device.ip_address})`);
-
-    const sessionKey = `${id}_persistent`;
-    const session = sshService.persistentSessions?.get(sessionKey);
-    if (session) {
-      if (session.connection) session.connection.end();
-      sshService.persistentSessions.delete(sessionKey);
-    }
-
-    await Device.updateByIdAndUser(id, req.userId, {
-      status: 'inactive',
-      ssh_status: 'disconnected',
-      ssh_connected_at: null,
-      ssh_session_id: null,
-    });
-    invalidateCache(CacheKeys.devices(req.userId));
-
-    await AuditLog.record({
-      userId: req.userId,
-      deviceId: device.id,
-      action: 'device.ssh_disconnect',
-      resourceType: 'device',
-      resourceId: device.id,
-      status: 'success',
-      summary: `Disconnected SSH session from ${device.name}`,
-      details: {
-        device_name: device.name,
-        device_ip: device.ip_address,
-      },
-      ipAddress: getClientIp(req),
-      requestId: req.requestId,
-    });
-
-    res.json({
-      success: true,
-      message: `SSH session disconnected from ${device.name}`,
-    });
-  } catch (error) {
-    console.error('Error disconnecting SSH session:', error);
-    res.status(500).json({
-      success: false,
-      message: 'Failed to disconnect SSH session',
-    });
   }
-});
+);
 
 // GET /api/devices/:id/ssh/status - Get SSH session status with performance metrics
 router.get('/:id/ssh/status', async (req, res) => {
@@ -655,7 +680,7 @@ router.get('/:id/ssh/status', async (req, res) => {
       });
     }
 
-    const device = await Device.findOneByUser(id, req.userId);
+    const device = await Device.findOneByWorkspace(id, req.workspaceId);
     if (!device) {
       return res.status(404).json({
         success: false,

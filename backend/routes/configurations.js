@@ -1,13 +1,14 @@
 import express from 'express';
 import crypto from 'crypto';
 import Joi from 'joi';
+import { config as appConfig } from '../config/config.js';
 import Device from '../models/Device.js';
 import ConfigurationHistory from '../models/ConfigurationHistory.js';
 import ConfigurationBackup from '../models/ConfigurationBackup.js';
 import AuditLog from '../models/AuditLog.js';
 import llmService from '../services/llmService.js';
 import sshService from '../services/sshService.js';
-import { authenticateToken } from '../middleware/auth.js';
+import { authenticateToken, requireRole } from '../middleware/auth.js';
 import { getOrSetCache, invalidateCache, CacheKeys } from '../lib/cache.js';
 import { isValidUuid } from '../lib/supabase.js';
 import { evaluateConfigSafety } from '../utils/configSafetyPolicy.js';
@@ -27,9 +28,9 @@ const router = express.Router();
 // Apply authentication middleware to all routes
 router.use(authenticateToken);
 
-function invalidateConfigCaches(userId) {
-  invalidateCache(CacheKeys.configurations(userId));
-  invalidateCache(`configHistory:${userId}`);
+function invalidateConfigCaches(workspaceId) {
+  invalidateCache(CacheKeys.configurations(workspaceId));
+  invalidateCache(`configHistory:${workspaceId}`);
 }
 
 // Helper function for user-friendly error messages
@@ -58,7 +59,7 @@ const applyConfigSchema = Joi.object({
   override_config: Joi.string().allow('', null).max(200000).optional(),
 });
 
-async function createPreChangeAutoBackup(device, userId, configuration, req) {
+async function createPreChangeAutoBackup(device, userId, workspaceId, configuration, req) {
   const backupResult = await sshService.createFullBackup(device, {
     config_type: 'running-config',
   });
@@ -78,6 +79,7 @@ async function createPreChangeAutoBackup(device, userId, configuration, req) {
   if (existingDuplicate) {
     await AuditLog.record({
       userId,
+      workspaceId,
       deviceId: device.id,
       action: 'backup.pre_change_auto',
       resourceType: 'backup',
@@ -100,6 +102,7 @@ async function createPreChangeAutoBackup(device, userId, configuration, req) {
   const backup = await ConfigurationBackup.create({
     device_id: device.id,
     userId,
+    workspaceId,
     backup_name: `Pre-Change: ${device.name} - ${timestampLabel}`,
     description: `Automatic pre-change snapshot before deploying: ${String(configuration.prompt || '').substring(0, 120)}`,
     running_config: backupResult.runningConfig,
@@ -112,10 +115,11 @@ async function createPreChangeAutoBackup(device, userId, configuration, req) {
     tags: ['pre-change', 'auto'],
   });
 
-  invalidateCache(CacheKeys.backups(userId));
+  invalidateCache(CacheKeys.backups(workspaceId));
 
   await AuditLog.record({
     userId,
+    workspaceId,
     deviceId: device.id,
     action: 'backup.pre_change_auto',
     resourceType: 'backup',
@@ -180,12 +184,12 @@ router.get('/analytics', async (req, res) => {
     const { days = 7 } = req.query;
     const dateThreshold = Date.now() - parseInt(days) * 24 * 60 * 60 * 1000;
 
-    const [rows, userDevices] = await Promise.all([
-      ConfigurationHistory.findAnalyticsSince(req.userId, dateThreshold),
-      Device.findAllSimpleByUser(req.userId),
+    const [rows, workspaceDevices] = await Promise.all([
+      ConfigurationHistory.findAnalyticsSinceByWorkspace(req.workspaceId, dateThreshold),
+      Device.findAllSimpleByWorkspace(req.workspaceId),
     ]);
 
-    const deviceTypeById = new Map(userDevices.map((d) => [d.id, d.type]));
+    const deviceTypeById = new Map(workspaceDevices.map((d) => [d.id, d.type]));
 
     let execSum = 0;
     let execCount = 0;
@@ -271,8 +275,8 @@ router.get('/analytics', async (req, res) => {
   }
 });
 
-// POST /api/configurations/translate - Translate prompt between English and Thai
-router.post('/translate', async (req, res) => {
+// POST /api/configurations/translate - Translate prompt between English and Thai (operator+)
+router.post('/translate', requireRole('operator', 'approver', 'admin'), async (req, res) => {
   try {
     const { error, value } = translateSchema.validate(req.body);
 
@@ -322,8 +326,8 @@ ${text}`;
   }
 });
 
-// POST /api/configurations/generate - Generate configuration using Enhanced AI
-router.post('/generate', async (req, res) => {
+// POST /api/configurations/generate - Generate configuration using Enhanced AI (operator+)
+router.post('/generate', requireRole('operator', 'approver', 'admin'), async (req, res) => {
   try {
     const { error, value } = generateConfigSchema.validate(req.body);
 
@@ -348,7 +352,7 @@ router.post('/generate', async (req, res) => {
       });
     }
 
-    const device = await Device.findOneByUser(device_id, req.userId);
+    const device = await Device.findOneByWorkspace(device_id, req.workspaceId);
     if (!device) {
       console.error('❌ Device not found:', device_id);
       return res.status(404).json({
@@ -407,6 +411,7 @@ router.post('/generate', async (req, res) => {
       console.warn('🛑 Safety policy blocked generated config:', safety.violations);
       await AuditLog.record({
         userId: req.userId,
+        workspaceId: req.workspaceId,
         deviceId: device.id,
         action: 'config.generate_blocked',
         resourceType: 'configuration',
@@ -454,19 +459,22 @@ router.post('/generate', async (req, res) => {
     const configuration = await ConfigurationHistory.create({
       device_id,
       userId: req.userId,
+      workspaceId: req.workspaceId,
       prompt,
       generated_config: aiResult.configuration,
       deployment_config: aiResult.deploymentConfig,
       ai_model: aiResult.model || llmService.getActiveModel(),
       execution_time: executionTime,
       status: 'generated',
+      approval_status: 'not_required',
       created_at: currentTimestamp,
     });
 
-    invalidateConfigCaches(req.userId);
+    invalidateConfigCaches(req.workspaceId);
 
     await AuditLog.record({
       userId: req.userId,
+      workspaceId: req.workspaceId,
       deviceId: device.id,
       action: 'config.generate',
       resourceType: 'configuration',
@@ -512,8 +520,8 @@ router.post('/generate', async (req, res) => {
   }
 });
 
-// POST /api/configurations/generate-multi - Generate configuration for multiple devices
-router.post('/generate-multi', async (req, res) => {
+// POST /api/configurations/generate-multi - Generate configuration for multiple devices (operator+)
+router.post('/generate-multi', requireRole('operator', 'approver', 'admin'), async (req, res) => {
   try {
     const { error, value } = generateMultiConfigSchema.validate(req.body);
 
@@ -526,7 +534,7 @@ router.post('/generate-multi', async (req, res) => {
     }
 
     const { device_ids, prompt } = value;
-    const devices = await Device.findByIdsForUser(device_ids, req.userId);
+    const devices = await Device.findByIdsForWorkspace(device_ids, req.workspaceId);
 
     if (devices.length === 0) {
       return res.status(404).json({
@@ -597,12 +605,14 @@ router.post('/generate-multi', async (req, res) => {
           const configuration = await ConfigurationHistory.create({
             device_id: device.id,
             userId: req.userId,
+            workspaceId: req.workspaceId,
             prompt,
             generated_config: deviceConfig.configuration,
             deployment_config: deviceConfig.deploymentConfig,
             ai_model: deviceConfig.model || llmService.getActiveModel(),
             execution_time: executionTime,
             status: 'generated',
+            approval_status: 'not_required',
             created_at: currentTimestamp,
           });
 
@@ -650,7 +660,7 @@ router.post('/generate-multi', async (req, res) => {
       }
     }
 
-    invalidateConfigCaches(req.userId);
+    invalidateConfigCaches(req.workspaceId);
 
     const successCount = results.filter((r) => r.success).length;
 
@@ -672,8 +682,8 @@ router.post('/generate-multi', async (req, res) => {
   }
 });
 
-// POST /api/configurations/rate - Rate a configuration
-router.post('/rate', async (req, res) => {
+// POST /api/configurations/rate - Rate a configuration (operator+)
+router.post('/rate', requireRole('operator', 'approver', 'admin'), async (req, res) => {
   try {
     const { error, value } = rateConfigSchema.validate(req.body);
 
@@ -693,9 +703,9 @@ router.post('/rate', async (req, res) => {
       });
     }
 
-    const configuration = await ConfigurationHistory.updateByIdAndUser(
+    const configuration = await ConfigurationHistory.updateByIdAndWorkspace(
       configuration_id,
-      req.userId,
+      req.workspaceId,
       { user_rating, feedback_text }
     );
 
@@ -706,7 +716,7 @@ router.post('/rate', async (req, res) => {
       });
     }
 
-    invalidateConfigCaches(req.userId);
+    invalidateConfigCaches(req.workspaceId);
 
     res.json({
       success: true,
@@ -721,8 +731,8 @@ router.post('/rate', async (req, res) => {
   }
 });
 
-// PUT /api/configurations/:id - Persist user edits to a generated (not-yet-deployed) configuration
-router.put('/:id', async (req, res) => {
+// PUT /api/configurations/:id - Persist user edits to a generated (not-yet-deployed) configuration (operator+)
+router.put('/:id', requireRole('operator', 'approver', 'admin'), async (req, res) => {
   try {
     const { id } = req.params;
     if (!isValidUuid(id)) {
@@ -741,7 +751,7 @@ router.put('/:id', async (req, res) => {
       });
     }
 
-    const configuration = await ConfigurationHistory.findOneByUser(id, req.userId, {
+    const configuration = await ConfigurationHistory.findOneByWorkspace(id, req.workspaceId, {
       status: 'generated',
     });
 
@@ -752,18 +762,29 @@ router.put('/:id', async (req, res) => {
       });
     }
 
-    const device = await Device.findOneByUser(configuration.device_id, req.userId);
+    const device = await Device.findOneByWorkspace(configuration.device_id, req.workspaceId);
     const safety = evaluateConfigSafety(trimmedConfig, device || {});
 
-    const updated = await ConfigurationHistory.updateById(configuration.id, {
+    const updatePayload = {
       generated_config: trimmedConfig,
       deployment_config: trimmedConfig,
-    });
+    };
 
-    invalidateConfigCaches(req.userId);
+    // Editing an already-approved config invalidates prior approval so it must be re-reviewed
+    if (configuration.approval_status === 'approved') {
+      updatePayload.approval_status = 'not_required';
+      updatePayload.approved_by = null;
+      updatePayload.approved_at = null;
+      updatePayload.approval_note = null;
+    }
+
+    const updated = await ConfigurationHistory.updateById(configuration.id, updatePayload);
+
+    invalidateConfigCaches(req.workspaceId);
 
     await AuditLog.record({
       userId: req.userId,
+      workspaceId: req.workspaceId,
       deviceId: device?.id || configuration.device_id,
       action: 'config.edit',
       resourceType: 'configuration',
@@ -796,8 +817,71 @@ router.put('/:id', async (req, res) => {
   }
 });
 
-// POST /api/configurations/:id/verify-interfaces - Verify interface names against live device
-router.post('/:id/verify-interfaces', async (req, res) => {
+// POST /api/configurations/:id/request-approval - Submit generated configuration for 4-eyes approval (operator+)
+router.post(
+  '/:id/request-approval',
+  requireRole('operator', 'approver', 'admin'),
+  async (req, res) => {
+    try {
+      const { id } = req.params;
+      if (!isValidUuid(id)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid configuration ID format',
+        });
+      }
+
+      const configuration = await ConfigurationHistory.findOneByWorkspace(id, req.workspaceId, {
+        status: 'generated',
+      });
+      if (!configuration) {
+        return res.status(404).json({
+          success: false,
+          message: 'Generated configuration not found or already deployed',
+        });
+      }
+
+      const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 500) : null;
+      const updated = await ConfigurationHistory.updateById(configuration.id, {
+        approval_status: 'pending',
+        approved_by: null,
+        approved_at: null,
+        approval_note: note,
+      });
+
+      invalidateConfigCaches(req.workspaceId);
+
+      await AuditLog.record({
+        userId: req.userId,
+        workspaceId: req.workspaceId,
+        deviceId: configuration.device_id,
+        action: 'config.approval_requested',
+        resourceType: 'configuration',
+        resourceId: configuration.id,
+        status: 'success',
+        summary: `Requested change approval for configuration ${configuration.id}`,
+        details: { note },
+        ipAddress: getClientIp(req),
+        requestId: req.requestId,
+      });
+
+      res.json({
+        success: true,
+        message: 'Change approval requested',
+        configuration: updated,
+      });
+    } catch (error) {
+      console.error('Error requesting approval:', error);
+      res.status(500).json({
+        success: false,
+        message: 'Failed to request approval',
+      });
+    }
+  }
+);
+
+// POST /api/configurations/:id/approve - Approve a generated configuration (approver / admin)
+router.post('/:id/approve', requireRole('approver', 'admin'), async (req, res) => {
   try {
     const { id } = req.params;
     if (!isValidUuid(id)) {
@@ -807,12 +891,150 @@ router.post('/:id/verify-interfaces', async (req, res) => {
       });
     }
 
-    const configuration = await ConfigurationHistory.findOneByUser(id, req.userId);
+    const configuration = await ConfigurationHistory.findOneByWorkspace(id, req.workspaceId, {
+      status: 'generated',
+    });
     if (!configuration) {
-      return res.status(404).json({ success: false, message: 'Configuration not found' });
+      return res.status(404).json({
+        success: false,
+        message: 'Generated configuration not found or already deployed',
+      });
     }
 
-    const device = await Device.findOneByUser(configuration.device_id, req.userId);
+    if (
+      appConfig.auth.requireChangeApproval &&
+      req.userRole === 'approver' &&
+      configuration.userId === req.userId
+    ) {
+      return res.status(403).json({
+        success: false,
+        message:
+          'Approvers cannot approve their own configuration changes. Another approver or admin must review.',
+        code: 'SELF_APPROVAL_NOT_ALLOWED',
+      });
+    }
+
+    const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 500) : null;
+    const updated = await ConfigurationHistory.updateById(configuration.id, {
+      approval_status: 'approved',
+      approved_by: req.userId,
+      approved_at: new Date().toISOString(),
+      approval_note: note,
+    });
+
+    invalidateConfigCaches(req.workspaceId);
+
+    await AuditLog.record({
+      userId: req.userId,
+      workspaceId: req.workspaceId,
+      deviceId: configuration.device_id,
+      action: 'config.approved',
+      resourceType: 'configuration',
+      resourceId: configuration.id,
+      status: 'success',
+      summary: `Approved configuration ${configuration.id} for deployment`,
+      details: { note },
+      ipAddress: getClientIp(req),
+      requestId: req.requestId,
+    });
+
+    res.json({
+      success: true,
+      message: 'Configuration approved for deployment',
+      configuration: updated,
+    });
+  } catch (error) {
+    console.error('Error approving configuration:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Failed to approve configuration',
+    });
+  }
+});
+
+// POST /api/configurations/:id/reject - Reject a generated configuration (approver / admin)
+router.post('/:id/reject', requireRole('approver', 'admin'), async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!isValidUuid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid configuration ID format',
+      });
+    }
+
+    const configuration = await ConfigurationHistory.findOneByWorkspace(id, req.workspaceId, {
+      status: 'generated',
+    });
+    if (!configuration) {
+      return res.status(404).json({
+        success: false,
+        message: 'Generated configuration not found or already deployed',
+      });
+    }
+
+    const note =
+      typeof req.body?.note === 'string' && req.body.note.trim()
+        ? req.body.note.trim().slice(0, 500)
+        : 'Rejected by reviewer';
+
+    const updated = await ConfigurationHistory.updateById(configuration.id, {
+      approval_status: 'rejected',
+      approved_by: req.userId,
+      approved_at: new Date().toISOString(),
+      approval_note: note,
+    });
+
+    invalidateConfigCaches(req.workspaceId);
+
+    await AuditLog.record({
+      userId: req.userId,
+      workspaceId: req.workspaceId,
+      deviceId: configuration.device_id,
+      action: 'config.rejected',
+      resourceType: 'configuration',
+      resourceId: configuration.id,
+      status: 'warning',
+      summary: `Rejected configuration ${configuration.id}`,
+      details: { note },
+      ipAddress: getClientIp(req),
+      requestId: req.requestId,
+    });
+
+    res.json({
+      success: true,
+      message: 'Configuration rejected',
+      configuration: updated,
+    });
+  } catch (error) {
+    console.error('Error rejecting configuration:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Failed to reject configuration',
+    });
+  }
+});
+
+// POST /api/configurations/:id/verify-interfaces - Verify interface names against live device (operator+)
+router.post(
+  '/:id/verify-interfaces',
+  requireRole('operator', 'approver', 'admin'),
+  async (req, res) => {
+    try {
+      const { id } = req.params;
+      if (!isValidUuid(id)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid configuration ID format',
+        });
+      }
+
+      const configuration = await ConfigurationHistory.findOneByWorkspace(id, req.workspaceId);
+      if (!configuration) {
+        return res.status(404).json({ success: false, message: 'Configuration not found' });
+      }
+
+      const device = await Device.findOneByWorkspace(configuration.device_id, req.workspaceId);
     if (!device) {
       return res.status(404).json({ success: false, message: 'Device not found' });
     }
@@ -887,8 +1109,8 @@ router.post('/:id/verify-interfaces', async (req, res) => {
   }
 });
 
-// POST /api/configurations/:id/dry-run - Preview diff, safety policy, interface check & rollback readiness
-router.post('/:id/dry-run', async (req, res) => {
+// POST /api/configurations/:id/dry-run - Preview diff, safety policy, interface check & rollback readiness (operator+)
+router.post('/:id/dry-run', requireRole('operator', 'approver', 'admin'), async (req, res) => {
   try {
     const { id } = req.params;
     if (!isValidUuid(id)) {
@@ -898,12 +1120,12 @@ router.post('/:id/dry-run', async (req, res) => {
       });
     }
 
-    const configuration = await ConfigurationHistory.findOneByUser(id, req.userId);
+    const configuration = await ConfigurationHistory.findOneByWorkspace(id, req.workspaceId);
     if (!configuration) {
       return res.status(404).json({ success: false, message: 'Configuration not found' });
     }
 
-    const device = await Device.findOneByUser(configuration.device_id, req.userId);
+    const device = await Device.findOneByWorkspace(configuration.device_id, req.workspaceId);
     if (!device) {
       return res.status(404).json({ success: false, message: 'Device not found' });
     }
@@ -965,6 +1187,7 @@ router.post('/:id/dry-run', async (req, res) => {
 
     await AuditLog.record({
       userId: req.userId,
+      workspaceId: req.workspaceId,
       deviceId: device.id,
       action: 'config.dry_run',
       resourceType: 'configuration',
@@ -1014,8 +1237,8 @@ router.post('/:id/dry-run', async (req, res) => {
   }
 });
 
-// POST /api/configurations/apply - Apply configuration to device
-router.post('/apply', async (req, res) => {
+// POST /api/configurations/apply - Apply configuration to device (operator with approval if enabled; approver/admin)
+router.post('/apply', requireRole('operator', 'approver', 'admin'), async (req, res) => {
   try {
     const { error, value } = applyConfigSchema.validate(req.body);
 
@@ -1035,9 +1258,11 @@ router.post('/apply', async (req, res) => {
       });
     }
 
-    const configuration = await ConfigurationHistory.findOneByUser(configuration_id, req.userId, {
-      status: 'generated',
-    });
+    const configuration = await ConfigurationHistory.findOneByWorkspace(
+      configuration_id,
+      req.workspaceId,
+      { status: 'generated' }
+    );
 
     if (!configuration) {
       return res.status(404).json({
@@ -1046,7 +1271,7 @@ router.post('/apply', async (req, res) => {
       });
     }
 
-    const device = await Device.findOneByUser(configuration.device_id, req.userId);
+    const device = await Device.findOneByWorkspace(configuration.device_id, req.workspaceId);
     if (!device) {
       return res.status(404).json({
         success: false,
@@ -1056,6 +1281,51 @@ router.post('/apply', async (req, res) => {
 
     const trimmedOverride =
       typeof override_config === 'string' && override_config.trim() ? override_config.trim() : '';
+
+    // 4-Eyes Change Approval Gate for operators when REQUIRE_CHANGE_APPROVAL=true
+    if (appConfig.auth.requireChangeApproval && req.userRole === 'operator') {
+      if (configuration.approval_status !== 'approved') {
+        await AuditLog.record({
+          userId: req.userId,
+          workspaceId: req.workspaceId,
+          deviceId: device.id,
+          action: 'config.deploy_blocked',
+          resourceType: 'configuration',
+          resourceId: configuration.id,
+          status: 'blocked',
+          summary: `Blocked unapproved deployment by operator on ${device.name}`,
+          details: {
+            device_name: device.name,
+            device_ip: device.ip_address,
+            approval_status: configuration.approval_status,
+          },
+          ipAddress: getClientIp(req),
+          requestId: req.requestId,
+        });
+        return res.status(403).json({
+          success: false,
+          message:
+            'Change approval from an approver or admin is required before deploying this configuration.',
+          code: 'APPROVAL_REQUIRED',
+          approval_status: configuration.approval_status,
+        });
+      }
+
+      const approvedBody = (
+        configuration.deployment_config ||
+        configuration.generated_config ||
+        ''
+      ).trim();
+      if (trimmedOverride && trimmedOverride !== approvedBody) {
+        return res.status(403).json({
+          success: false,
+          message:
+            'Cannot modify an approved configuration at deploy time. Save edits and request re-approval.',
+          code: 'APPROVAL_INVALIDATED',
+        });
+      }
+    }
+
     const configToApply =
       trimmedOverride || configuration.deployment_config || configuration.generated_config;
 
@@ -1069,6 +1339,7 @@ router.post('/apply', async (req, res) => {
     if (!safety.allowed) {
       await AuditLog.record({
         userId: req.userId,
+        workspaceId: req.workspaceId,
         deviceId: device.id,
         action: 'config.deploy_blocked',
         resourceType: 'configuration',
@@ -1099,6 +1370,7 @@ router.post('/apply', async (req, res) => {
         const autoBackup = await createPreChangeAutoBackup(
           device,
           req.userId,
+          req.workspaceId,
           configuration,
           req
         );
@@ -1109,10 +1381,11 @@ router.post('/apply', async (req, res) => {
           status: 'failed',
           error_message: backupErr.message,
         });
-        invalidateConfigCaches(req.userId);
+        invalidateConfigCaches(req.workspaceId);
 
         await AuditLog.record({
           userId: req.userId,
+          workspaceId: req.workspaceId,
           deviceId: device.id,
           action: 'config.deploy_failed',
           resourceType: 'configuration',
@@ -1155,10 +1428,11 @@ router.post('/apply', async (req, res) => {
         pre_change_backup_id: preChangeBackup?.id || null,
         validated_before_deploy: true,
       });
-      invalidateConfigCaches(req.userId);
+      invalidateConfigCaches(req.workspaceId);
 
       await AuditLog.record({
         userId: req.userId,
+        workspaceId: req.workspaceId,
         deviceId: device.id,
         action: 'config.deploy',
         resourceType: 'configuration',
@@ -1203,10 +1477,11 @@ router.post('/apply', async (req, res) => {
         deployment_time: deploymentTime,
         pre_change_backup_id: preChangeBackup?.id || null,
       });
-      invalidateConfigCaches(req.userId);
+      invalidateConfigCaches(req.workspaceId);
 
       await AuditLog.record({
         userId: req.userId,
+        workspaceId: req.workspaceId,
         deviceId: device.id,
         action: 'config.deploy_failed',
         resourceType: 'configuration',
@@ -1250,7 +1525,7 @@ router.post('/apply', async (req, res) => {
   }
 });
 
-// GET /api/configurations/history/:device_id - Get configuration history for device
+// GET /api/configurations/history/:device_id - Get configuration history for device (viewer+)
 router.get('/history/:device_id', async (req, res) => {
   try {
     const { device_id } = req.params;
@@ -1263,7 +1538,7 @@ router.get('/history/:device_id', async (req, res) => {
       });
     }
 
-    const device = await Device.findOneByUser(device_id, req.userId);
+    const device = await Device.findOneByWorkspace(device_id, req.workspaceId);
     if (!device) {
       return res.status(404).json({
         success: false,
@@ -1271,10 +1546,11 @@ router.get('/history/:device_id', async (req, res) => {
       });
     }
 
-    const configurations = await ConfigurationHistory.findByDevice(device_id, req.userId, {
-      limit,
-      offset,
-    });
+    const configurations = await ConfigurationHistory.findByDeviceInWorkspace(
+      device_id,
+      req.workspaceId,
+      { limit, offset }
+    );
 
     const enhancedConfigurations = configurations.map((config) => ({
       ...config,
@@ -1296,16 +1572,23 @@ router.get('/history/:device_id', async (req, res) => {
   }
 });
 
-// GET /api/configurations/history - Get all configuration history
+// GET /api/configurations/history - Get all workspace configuration history (viewer+)
 router.get('/history', async (req, res) => {
   try {
-    const { limit = 50, offset = 0, status, noCache } = req.query;
-    const cacheKey = `configHistory:${req.userId}:${status || 'all'}:${limit}:${offset}`;
+    const { limit = 50, offset = 0, status, approval_status, noCache } = req.query;
+    const cacheKey = `configHistory:${req.workspaceId}:${status || 'all'}:${approval_status || 'all'}:${limit}:${offset}`;
 
     if (noCache !== 'true') {
       const cachedData = await getOrSetCache(
         cacheKey,
-        async () => await fetchConfigHistoryData(req.userId, status, limit, offset),
+        async () =>
+          await fetchConfigHistoryData(
+            req.workspaceId,
+            status,
+            approval_status,
+            limit,
+            offset
+          ),
         30
       );
 
@@ -1314,7 +1597,13 @@ router.get('/history', async (req, res) => {
       }
     }
 
-    const result = await fetchConfigHistoryData(req.userId, status, limit, offset);
+    const result = await fetchConfigHistoryData(
+      req.workspaceId,
+      status,
+      approval_status,
+      limit,
+      offset
+    );
     res.json(result);
   } catch (error) {
     console.error('Error fetching configuration history:', error);
@@ -1325,13 +1614,18 @@ router.get('/history', async (req, res) => {
   }
 });
 
-async function fetchConfigHistoryData(userId, status, limit, offset) {
-  const [{ configurations, total }, userDevices] = await Promise.all([
-    ConfigurationHistory.findAllByUser(userId, { status, limit, offset }),
-    Device.findAllSimpleByUser(userId),
+async function fetchConfigHistoryData(workspaceId, status, approvalStatus, limit, offset) {
+  const [{ configurations, total }, workspaceDevices] = await Promise.all([
+    ConfigurationHistory.findAllByWorkspace(workspaceId, {
+      status,
+      approvalStatus,
+      limit,
+      offset,
+    }),
+    Device.findAllSimpleByWorkspace(workspaceId),
   ]);
 
-  const deviceMap = new Map(userDevices.map((d) => [d.id, d]));
+  const deviceMap = new Map(workspaceDevices.map((d) => [d.id, d]));
 
   const enhancedConfigurations = configurations.map((config) => {
     const device = deviceMap.get(config.device_id);
@@ -1353,8 +1647,8 @@ async function fetchConfigHistoryData(userId, status, limit, offset) {
   };
 }
 
-// POST /api/configurations/apply-multi - Apply multiple configurations
-router.post('/apply-multi', async (req, res) => {
+// POST /api/configurations/apply-multi - Apply multiple configurations (operator with approval if enabled; approver/admin)
+router.post('/apply-multi', requireRole('operator', 'approver', 'admin'), async (req, res) => {
   try {
     const { configuration_ids } = req.body;
 
@@ -1380,9 +1674,11 @@ router.post('/apply-multi', async (req, res) => {
       }
 
       try {
-        const configuration = await ConfigurationHistory.findOneByUser(configId, req.userId, {
-          status: 'generated',
-        });
+        const configuration = await ConfigurationHistory.findOneByWorkspace(
+          configId,
+          req.workspaceId,
+          { status: 'generated' }
+        );
 
         if (!configuration) {
           results.push({
@@ -1393,7 +1689,7 @@ router.post('/apply-multi', async (req, res) => {
           continue;
         }
 
-        const device = await Device.findOneByUser(configuration.device_id, req.userId);
+        const device = await Device.findOneByWorkspace(configuration.device_id, req.workspaceId);
         if (!device) {
           results.push({
             configuration_id: configId,
@@ -1404,11 +1700,27 @@ router.post('/apply-multi', async (req, res) => {
           continue;
         }
 
+        if (
+          appConfig.auth.requireChangeApproval &&
+          req.userRole === 'operator' &&
+          configuration.approval_status !== 'approved'
+        ) {
+          results.push({
+            configuration_id: configId,
+            device_name: device.name,
+            success: false,
+            approvalRequired: true,
+            error: 'Change approval from an approver or admin is required before deploying.',
+          });
+          continue;
+        }
+
         const configToApply = configuration.deployment_config || configuration.generated_config;
         const safety = evaluateConfigSafety(configToApply, device);
         if (!safety.allowed) {
           await AuditLog.record({
             userId: req.userId,
+            workspaceId: req.workspaceId,
             deviceId: device.id,
             action: 'config.deploy_blocked',
             resourceType: 'configuration',
@@ -1439,6 +1751,7 @@ router.post('/apply-multi', async (req, res) => {
         const autoBackup = await createPreChangeAutoBackup(
           device,
           req.userId,
+          req.workspaceId,
           configuration,
           req
         );
@@ -1454,6 +1767,7 @@ router.post('/apply-multi', async (req, res) => {
 
         await AuditLog.record({
           userId: req.userId,
+          workspaceId: req.workspaceId,
           deviceId: device.id,
           action: 'config.deploy',
           resourceType: 'configuration',
@@ -1487,7 +1801,7 @@ router.post('/apply-multi', async (req, res) => {
         console.error(`Failed to apply configuration ${configId}:`, error);
 
         try {
-          await ConfigurationHistory.updateByIdAndUser(configId, req.userId, {
+          await ConfigurationHistory.updateByIdAndWorkspace(configId, req.workspaceId, {
             status: 'failed',
             error_message: error.message,
           });
@@ -1503,7 +1817,7 @@ router.post('/apply-multi', async (req, res) => {
       }
     }
 
-    invalidateConfigCaches(req.userId);
+    invalidateConfigCaches(req.workspaceId);
 
     const successCount = results.filter((r) => r.success).length;
     console.log(
@@ -1534,8 +1848,8 @@ router.post('/apply-multi', async (req, res) => {
 // ROLLBACK ROUTES
 // ========================
 
-// POST /api/configurations/:id/rollback - Rollback to a previous configuration
-router.post('/:id/rollback', async (req, res) => {
+// POST /api/configurations/:id/rollback - Rollback to a previous configuration (operator when approval disabled; approver/admin)
+router.post('/:id/rollback', requireRole('operator', 'approver', 'admin'), async (req, res) => {
   try {
     const { id } = req.params;
     const { reason } = req.body;
@@ -1547,9 +1861,28 @@ router.post('/:id/rollback', async (req, res) => {
       });
     }
 
+    if (appConfig.auth.requireChangeApproval && req.userRole === 'operator') {
+      await AuditLog.record({
+        userId: req.userId,
+        workspaceId: req.workspaceId,
+        action: 'config.rollback_blocked',
+        resourceType: 'configuration',
+        resourceId: id,
+        status: 'blocked',
+        summary: 'Blocked rollback attempt by operator while change approval is required',
+        ipAddress: getClientIp(req),
+        requestId: req.requestId,
+      });
+      return res.status(403).json({
+        success: false,
+        message: 'Approver or admin role is required to perform rollbacks when change approval is enabled.',
+        code: 'APPROVAL_REQUIRED',
+      });
+    }
+
     console.log(`🔄 Rolling back to configuration ${id}`);
 
-    const targetConfig = await ConfigurationHistory.findOneByUser(id, req.userId, {
+    const targetConfig = await ConfigurationHistory.findOneByWorkspace(id, req.workspaceId, {
       status: 'deployed',
     });
 
@@ -1560,7 +1893,7 @@ router.post('/:id/rollback', async (req, res) => {
       });
     }
 
-    const device = await Device.findOneByUser(targetConfig.device_id, req.userId);
+    const device = await Device.findOneByWorkspace(targetConfig.device_id, req.workspaceId);
     if (!device) {
       return res.status(404).json({
         success: false,
@@ -1569,7 +1902,7 @@ router.post('/:id/rollback', async (req, res) => {
     }
 
     const currentConfig = await ConfigurationHistory.findLatestDeployedByDevice(device.id, {
-      userId: req.userId,
+      workspaceId: req.workspaceId,
       excludeId: targetConfig.id,
     });
 
@@ -1645,10 +1978,11 @@ router.post('/:id/rollback', async (req, res) => {
       }),
     ]);
 
-    invalidateConfigCaches(req.userId);
+    invalidateConfigCaches(req.workspaceId);
 
     await AuditLog.record({
       userId: req.userId,
+      workspaceId: req.workspaceId,
       deviceId: device.id,
       action: 'config.rollback',
       resourceType: 'configuration',
@@ -1693,7 +2027,7 @@ router.post('/:id/rollback', async (req, res) => {
   }
 });
 
-// GET /api/configurations/:id/rollback-info - Get rollback information for a configuration
+// GET /api/configurations/:id/rollback-info - Get rollback information for a configuration (viewer+)
 router.get('/:id/rollback-info', async (req, res) => {
   try {
     const { id } = req.params;
@@ -1704,7 +2038,7 @@ router.get('/:id/rollback-info', async (req, res) => {
       });
     }
 
-    const config = await ConfigurationHistory.findOneByUser(id, req.userId);
+    const config = await ConfigurationHistory.findOneByWorkspace(id, req.workspaceId);
     if (!config) {
       return res.status(404).json({
         success: false,
@@ -1773,7 +2107,7 @@ router.get('/:id/rollback-info', async (req, res) => {
   }
 });
 
-// GET /api/configurations/:id - Get specific configuration
+// GET /api/configurations/:id - Get specific configuration (viewer+)
 router.get('/:id', async (req, res) => {
   try {
     const { id } = req.params;
@@ -1784,7 +2118,7 @@ router.get('/:id', async (req, res) => {
       });
     }
 
-    const configuration = await ConfigurationHistory.findOneByUser(id, req.userId);
+    const configuration = await ConfigurationHistory.findOneByWorkspace(id, req.workspaceId);
     if (!configuration) {
       return res.status(404).json({
         success: false,
@@ -1792,7 +2126,7 @@ router.get('/:id', async (req, res) => {
       });
     }
 
-    const device = await Device.findOneByUser(configuration.device_id, req.userId);
+    const device = await Device.findOneByWorkspace(configuration.device_id, req.workspaceId);
 
     const enhancedConfiguration = {
       ...configuration,
@@ -1824,8 +2158,8 @@ router.get('/:id', async (req, res) => {
   }
 });
 
-// DELETE /api/configurations/:id - Delete configuration
-router.delete('/:id', async (req, res) => {
+// DELETE /api/configurations/:id - Delete configuration (admin only)
+router.delete('/:id', requireRole('admin'), async (req, res) => {
   try {
     const { id } = req.params;
     if (!isValidUuid(id)) {
@@ -1835,7 +2169,7 @@ router.delete('/:id', async (req, res) => {
       });
     }
 
-    const configuration = await ConfigurationHistory.deleteByIdAndUser(id, req.userId);
+    const configuration = await ConfigurationHistory.deleteByIdAndWorkspace(id, req.workspaceId);
     if (!configuration) {
       return res.status(404).json({
         success: false,
@@ -1843,10 +2177,11 @@ router.delete('/:id', async (req, res) => {
       });
     }
 
-    invalidateConfigCaches(req.userId);
+    invalidateConfigCaches(req.workspaceId);
 
     await AuditLog.record({
       userId: req.userId,
+      workspaceId: req.workspaceId,
       deviceId: configuration.device_id,
       action: 'config.delete',
       resourceType: 'configuration',

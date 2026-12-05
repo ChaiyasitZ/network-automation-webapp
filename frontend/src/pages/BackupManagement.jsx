@@ -31,6 +31,7 @@ import {
   useDevicesQuery,
   useInvalidateNetworkQueries,
 } from '../hooks/useApiQueries';
+import { useAuth } from '../context/AuthContext';
 
 const INITIAL_PROGRESS = {
   step: 'connect',
@@ -84,6 +85,10 @@ function BackupManagement() {
 
   const { confirmationState, showConfirmation } = useConfirmation();
   const { invalidateBackups, invalidateAuditLogs } = useInvalidateNetworkQueries();
+  const { can } = useAuth();
+  const canCreateBackup = can('backups:create');
+  const canRestoreBackup = can('backups:restore');
+  const canDeleteBackup = can('backups:delete');
 
   const backupsQuery = useBackupsQuery({
     device_id: selectedDevice,
@@ -392,14 +397,16 @@ function BackupManagement() {
               <GitCompare className="h-4 w-4 mr-2" />
               Compare
             </button>
-            <button
-              type="button"
-              onClick={() => setShowCreateModal(true)}
-              className="btn btn-primary btn-md"
-            >
-              <PlusIcon className="h-4 w-4 mr-2" />
-              Add Backup
-            </button>
+            {canCreateBackup && (
+              <button
+                type="button"
+                onClick={() => setShowCreateModal(true)}
+                className="btn btn-primary btn-md"
+              >
+                <PlusIcon className="h-4 w-4 mr-2" />
+                Add Backup
+              </button>
+            )}
             <button
               type="button"
               onClick={handleRefresh}
@@ -567,7 +574,7 @@ function BackupManagement() {
                 ? 'Create your first backup to get started'
                 : 'Try adjusting your search or filter criteria'}
             </p>
-            {backups.length === 0 && (
+            {backups.length === 0 && canCreateBackup && (
               <button
                 type="button"
                 onClick={() => setShowCreateModal(true)}
@@ -581,15 +588,19 @@ function BackupManagement() {
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-          {paginatedBackups.map((backup) => (
-            <BackupCard
-              key={backup.id}
-              backup={backup}
-              onRestore={handleOpenRestoreModal}
-              onPreview={handlePreviewBackup}
-              onSetRestorePoint={handleSetRestorePoint}
-              onDelete={handleDeleteBackup}
-            />
+          {paginatedBackups.map((backup, idx) => (
+            <div key={backup.id} className="stagger-item h-full" style={{ '--stagger-index': idx }}>
+              <BackupCard
+                backup={backup}
+                canCreateBackup={canCreateBackup}
+                canRestoreBackup={canRestoreBackup}
+                canDeleteBackup={canDeleteBackup}
+                onRestore={handleOpenRestoreModal}
+                onPreview={handlePreviewBackup}
+                onSetRestorePoint={handleSetRestorePoint}
+                onDelete={handleDeleteBackup}
+              />
+            </div>
           ))}
         </div>
       )}

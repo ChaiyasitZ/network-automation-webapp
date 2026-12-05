@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import { config } from '../config/config.js';
-import User from '../models/User.js';
+import User, { normalizeRole } from '../models/User.js';
 
 /**
  * In-memory user cache to avoid hitting Supabase on every authenticated request.
@@ -19,6 +19,7 @@ const jwksCache = {
   fetchedAt: 0,
 };
 const JWKS_CACHE_TTL = 10 * 60 * 1000;
+const ALLOWED_JWKS_ALGS = new Set(['RS256', 'ES256', 'EdDSA']);
 
 function getCachedUser(userId) {
   const entry = userCache.get(userId);
@@ -37,9 +38,14 @@ function setCachedUser(userId, user) {
   }
 }
 
-/** Invalidate cached user (call on profile update, deactivation, etc.) */
+/** Invalidate cached user (call on profile update, role change, deactivation, etc.) */
 export function invalidateUserAuthCache(userId) {
   userCache.delete(userId?.toString());
+}
+
+/** Clear entire user auth cache (useful in tests) */
+export function clearUserAuthCache() {
+  userCache.clear();
 }
 
 async function getJwksKeys() {
@@ -62,15 +68,37 @@ async function getJwksKeys() {
 
 /**
  * Verify either an application HS256 JWT or a Supabase Auth asymmetric JWT (via SUPABASE_JWKS_URL).
+ * Strictly enforces HS256 for application tokens to prevent algorithm confusion / alg:none attacks.
  * @param {string} token
  * @returns {Promise<{ source: 'app' | 'supabase', decoded: Object }>}
  */
 export async function verifyBearerToken(token) {
   const decodedComplete = jwt.decode(token, { complete: true });
-  const header = decodedComplete?.header || {};
+  const header = decodedComplete?.header;
 
-  if (!header.kid || header.alg === 'HS256') {
-    const decoded = jwt.verify(token, config.auth.jwtSecret);
+  if (!header || typeof header !== 'object') {
+    const err = new Error('Malformed token');
+    err.name = 'JsonWebTokenError';
+    throw err;
+  }
+
+  if (!header.kid) {
+    if (header.alg !== 'HS256') {
+      const err = new Error('Invalid token algorithm');
+      err.name = 'JsonWebTokenError';
+      throw err;
+    }
+
+    const decoded = jwt.verify(token, config.auth.jwtSecret, {
+      algorithms: ['HS256'],
+    });
+
+    if (decoded.type && decoded.type !== 'access') {
+      const err = new Error('Invalid token type');
+      err.name = 'JsonWebTokenError';
+      throw err;
+    }
+
     return { source: 'app', decoded };
   }
 
@@ -81,12 +109,12 @@ export async function verifyBearerToken(token) {
   }
 
   let keys = await getJwksKeys();
-  let jwk = keys.find(k => k.kid === header.kid);
+  let jwk = keys.find((k) => k.kid === header.kid);
   if (!jwk) {
     // Refresh once on unknown kid (key rotation)
     jwksCache.fetchedAt = 0;
     keys = await getJwksKeys();
-    jwk = keys.find(k => k.kid === header.kid);
+    jwk = keys.find((k) => k.kid === header.kid);
   }
 
   if (!jwk) {
@@ -95,11 +123,17 @@ export async function verifyBearerToken(token) {
     throw err;
   }
 
+  const alg = jwk.alg || header.alg || 'ES256';
+  if (!ALLOWED_JWKS_ALGS.has(alg)) {
+    const err = new Error('Unsupported JWKS algorithm');
+    err.name = 'JsonWebTokenError';
+    throw err;
+  }
+
   const pem = crypto.createPublicKey({ key: jwk, format: 'jwk' }).export({
     type: 'spki',
     format: 'pem',
   });
-  const alg = jwk.alg || header.alg || 'ES256';
   const decoded = jwt.verify(token, pem, { algorithms: [alg] });
   return { source: 'supabase', decoded };
 }
@@ -129,8 +163,21 @@ async function resolveUserFromToken(verification) {
   return user;
 }
 
+function attachUserContext(req, user) {
+  const normalizedRole = normalizeRole(user.role);
+  const workspaceId = user.workspaceId || config.auth.defaultWorkspaceId || 'default';
+  req.user = {
+    ...user,
+    role: normalizedRole,
+    workspaceId,
+  };
+  req.userId = user.id;
+  req.userRole = normalizedRole;
+  req.workspaceId = workspaceId;
+}
+
 /**
- * Middleware to verify JWT token and attach user to request
+ * Middleware to verify JWT token and attach user + workspace + role context to request.
  */
 export const authenticateToken = async (req, res, next) => {
   try {
@@ -158,12 +205,11 @@ export const authenticateToken = async (req, res, next) => {
       return res.status(403).json({
         success: false,
         message: 'Account is deactivated',
+        code: 'ACCOUNT_DEACTIVATED',
       });
     }
 
-    req.user = user;
-    req.userId = user.id;
-
+    attachUserContext(req, user);
     next();
   } catch (error) {
     if (error.name === 'TokenExpiredError') {
@@ -181,6 +227,14 @@ export const authenticateToken = async (req, res, next) => {
       });
     }
 
+    if (error.code === 'EMAIL_DOMAIN_NOT_ALLOWED') {
+      return res.status(403).json({
+        success: false,
+        message: 'Email domain is not authorized for this workspace',
+        code: 'EMAIL_DOMAIN_NOT_ALLOWED',
+      });
+    }
+
     console.error('Auth middleware error:', error);
     return res.status(500).json({
       success: false,
@@ -190,7 +244,7 @@ export const authenticateToken = async (req, res, next) => {
 };
 
 /**
- * Optional authentication - doesn't fail if no token, just doesn't attach user
+ * Optional authentication - doesn't fail if no token, attaches user if valid.
  */
 export const optionalAuth = async (req, res, next) => {
   try {
@@ -202,8 +256,7 @@ export const optionalAuth = async (req, res, next) => {
       const user = await resolveUserFromToken(verification);
 
       if (user && user.isActive) {
-        req.user = user;
-        req.userId = user.id;
+        attachUserContext(req, user);
       }
     }
 
@@ -214,28 +267,45 @@ export const optionalAuth = async (req, res, next) => {
 };
 
 /**
- * Middleware to check if user has admin role
+ * RBAC middleware factory: enforces that req.user has one of the permitted roles.
+ * @param  {...(string|string[])} allowedRoles
  */
-export const requireAdmin = (req, res, next) => {
-  if (!req.user) {
-    return res.status(401).json({
-      success: false,
-      message: 'Authentication required',
-    });
-  }
+export const requireRole = (...allowedRoles) => {
+  const flatRoles = allowedRoles
+    .flat()
+    .map((r) => normalizeRole(r));
+  const allowedSet = new Set(flatRoles);
 
-  if (req.user.role !== 'admin') {
-    return res.status(403).json({
-      success: false,
-      message: 'Admin access required',
-    });
-  }
+  return (req, res, next) => {
+    if (!req.user) {
+      return res.status(401).json({
+        success: false,
+        message: 'Authentication required',
+      });
+    }
 
-  next();
+    const currentRole = normalizeRole(req.userRole || req.user.role);
+    if (!allowedSet.has(currentRole)) {
+      return res.status(403).json({
+        success: false,
+        message: `Insufficient permissions. Required role: ${flatRoles.join(' or ')}`,
+        code: 'FORBIDDEN_ROLE',
+        requiredRoles: flatRoles,
+        currentRole,
+      });
+    }
+
+    next();
+  };
 };
 
 /**
- * Generate JWT token for user
+ * Middleware to check if user has admin role.
+ */
+export const requireAdmin = requireRole('admin');
+
+/**
+ * Generate short-lived HS256 JWT access token for user (default 15m).
  */
 export const generateToken = (user) => {
   const userId = user.id || user._id;
@@ -243,31 +313,26 @@ export const generateToken = (user) => {
     {
       userId,
       email: user.email,
-      role: user.role,
+      role: normalizeRole(user.role),
+      workspaceId: user.workspaceId || config.auth.defaultWorkspaceId || 'default',
+      type: 'access',
     },
     config.auth.jwtSecret,
-    { expiresIn: config.auth.jwtExpiresIn || '7d' }
-  );
-};
-
-/**
- * Generate refresh token for user
- */
-export const generateRefreshToken = (user) => {
-  const userId = user.id || user._id;
-  return jwt.sign(
-    { userId, type: 'refresh' },
-    config.auth.jwtSecret,
-    { expiresIn: '30d' }
+    {
+      algorithm: 'HS256',
+      expiresIn: config.auth.jwtExpiresIn || '15m',
+    }
   );
 };
 
 export default {
   authenticateToken,
   optionalAuth,
+  requireRole,
   requireAdmin,
   generateToken,
-  generateRefreshToken,
   invalidateUserAuthCache,
+  clearUserAuthCache,
   verifyBearerToken,
+  normalizeRole,
 };

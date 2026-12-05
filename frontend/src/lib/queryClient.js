@@ -7,6 +7,7 @@ export const queryKeys = {
   configurations: (filter = 'all', limit) => ['configurations', filter, limit ?? 'all'],
   backups: (params = {}) => ['backups', params],
   auditLogs: (params = {}) => ['auditLogs', params],
+  users: ['users'],
 };
 
 export const queryClient = new QueryClient({

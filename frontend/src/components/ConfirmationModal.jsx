@@ -74,12 +74,18 @@ function ConfirmationModal({
       className="relative z-50"
     >
       {/* Backdrop */}
-      <DialogBackdrop className="fixed inset-0 bg-black/50 backdrop-blur-sm transition-opacity duration-200 ease-out" />
+      <DialogBackdrop
+        transition
+        className="fixed inset-0 bg-black/50 backdrop-blur-sm transition duration-200 ease-out data-[closed]:opacity-0"
+      />
 
       {/* Modal container */}
       <div className="fixed inset-0 overflow-y-auto overlay-scrollbar flex items-center justify-center p-4">
         {/* Modal Panel */}
-        <DialogPanel className="relative bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl px-6 pt-6 pb-4 text-left overflow-hidden shadow-2xl transform transition-all duration-200 ease-out max-w-lg w-full animate-fade-in">
+        <DialogPanel
+          transition
+          className="relative bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl px-6 pt-6 pb-4 text-left overflow-hidden shadow-2xl transform transition duration-200 ease-smooth data-[closed]:opacity-0 data-[closed]:scale-95 data-[closed]:translate-y-2 max-w-lg w-full"
+        >
           {/* Close button */}
           <div className="absolute top-4 right-4">
             <button

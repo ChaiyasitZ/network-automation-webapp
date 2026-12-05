@@ -7,18 +7,19 @@ import {
   ClockIcon,
   HardDriveDownloadIcon,
   ShieldCheck,
+  Users,
   Menu,
   X,
   ChevronLeft,
-  ChevronRight,
   Sun,
   Moon,
   Search
 } from 'lucide-react';
 import { useTheme } from '../context/ThemeContext';
+import { useAuth } from '../context/AuthContext';
 import UserMenu from './UserMenu';
 
-const navigation = [
+const baseNavigation = [
   { name: 'Dashboard', href: '/dashboard', icon: LayoutDashboardIcon },
   { name: 'Devices', href: '/devices', icon: ServerIcon },
   { name: 'Configurations', href: '/configurations', icon: BrainCircuitIcon },
@@ -31,6 +32,10 @@ function Sidebar({ connectionStatus = { backend: 'checking', database: 'checking
   const location = useLocation();
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const { isDark, toggleTheme } = useTheme();
+  const { can } = useAuth();
+  const navigation = can('users:manage')
+    ? [...baseNavigation, { name: 'Team & Roles', href: '/users', icon: Users }]
+    : baseNavigation;
 
   const getStatusDisplay = (status) => {
     switch (status) {
@@ -117,20 +122,21 @@ function Sidebar({ connectionStatus = { backend: 'checking', database: 'checking
       </nav>
 
       {/* Mobile menu overlay */}
-      {isMobileMenuOpen && (
-        <div 
-          className="lg:hidden fixed inset-0 z-40 bg-black bg-opacity-50 overlay-transition"
-          onClick={() => setIsMobileMenuOpen(false)}
-        />
-      )}
+      <div
+        aria-hidden={!isMobileMenuOpen}
+        onClick={() => setIsMobileMenuOpen(false)}
+        className={`lg:hidden fixed inset-0 z-40 bg-black/50 backdrop-blur-[1px] transition-opacity duration-300 ease-out ${
+          isMobileMenuOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+        }`}
+      />
 
       {/* Sidebar */}
       <div className={`
-        fixed inset-y-0 left-0 z-50 bg-white dark:bg-gray-900 shadow-xl border-r border-gray-200 dark:border-gray-700 sidebar-transition
+        fixed inset-y-0 left-0 z-50 bg-white dark:bg-gray-900 shadow-xl border-r border-gray-200 dark:border-gray-700
         lg:translate-x-0 lg:static lg:inset-0
         ${isCollapsed ? 'lg:w-20' : 'lg:w-64'}
         ${isMobileMenuOpen ? 'translate-x-0 w-72' : '-translate-x-full lg:translate-x-0'}
-        transition-[width,transform] duration-300 ease-in-out
+        transition-[width,transform] duration-300 ease-smooth
       `}>
         <div className="flex flex-col h-full">
           {/* Desktop Logo */}
@@ -152,11 +158,11 @@ function Sidebar({ connectionStatus = { backend: 'checking', database: 'checking
             className="hidden lg:flex absolute -right-3 top-20 z-50 items-center justify-center w-6 h-6 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-full shadow-md hover:bg-gray-50 dark:hover:bg-gray-700 hover:border-gray-400 transition-colors duration-200"
             title={isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           >
-            {isCollapsed ? (
-              <ChevronRight className="h-4 w-4 text-gray-600 dark:text-gray-300" />
-            ) : (
-              <ChevronLeft className="h-4 w-4 text-gray-600 dark:text-gray-300" />
-            )}
+            <ChevronLeft
+              className={`h-4 w-4 text-gray-600 dark:text-gray-300 transition-transform duration-300 ease-smooth ${
+                isCollapsed ? 'rotate-180' : ''
+              }`}
+            />
           </button>
 
           {/* Mobile Header - spacing for fixed navbar */}

@@ -1,4 +1,4 @@
-import { HashRouter as Router, Routes, Route, Navigate, Outlet } from 'react-router-dom';
+import { HashRouter as Router, Routes, Route, Navigate, Outlet, useLocation } from 'react-router-dom';
 import { useState, useCallback, lazy, Suspense } from 'react';
 import { Toaster } from 'react-hot-toast';
 import axios from 'axios';
@@ -12,7 +12,7 @@ import CommandPalette from './components/CommandPalette';
 import { useHealthStatusQuery } from './hooks/useApiQueries';
 
 // Context
-import { AuthProvider } from './context/AuthContext';
+import { AuthProvider, useAuth } from './context/AuthContext';
 
 // Critical pages - eagerly loaded for instant navigation
 import Dashboard from './pages/Dashboard';
@@ -25,6 +25,7 @@ const Configurations = lazy(() => import('./pages/Configurations'));
 const ConfigurationHistory = lazy(() => import('./pages/ConfigurationHistory'));
 const BackupManagement = lazy(() => import('./pages/BackupManagement'));
 const AuditLogs = lazy(() => import('./pages/AuditLogs'));
+const UserManagement = lazy(() => import('./pages/UserManagement'));
 const NotFound = lazy(() => import('./pages/NotFound'));
 
 import './App.css';
@@ -33,6 +34,7 @@ import './App.css';
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001/api';
 
 axios.defaults.baseURL = API_BASE_URL;
+axios.defaults.withCredentials = true;
 
 // Layout component for authenticated pages — Sidebar persists across route switches
 function AuthenticatedLayout({
@@ -43,6 +45,9 @@ function AuthenticatedLayout({
   onOpenCommandPalette,
   onCloseCommandPalette,
 }) {
+  const location = useLocation();
+  const { can } = useAuth();
+
   return (
     <div className="flex min-h-screen bg-gray-50 dark:bg-gray-950 w-full transition-colors duration-300">
       <Sidebar 
@@ -55,7 +60,7 @@ function AuthenticatedLayout({
       {/* Main content area */}
       <div className="flex-1 lg:ml-0 min-w-0">
         <main className="pt-20 lg:pt-6 pb-8 px-4 sm:px-6 lg:px-8 overflow-x-hidden">
-          <div className="max-w-7xl mx-auto w-full">
+          <div key={location.pathname} className="max-w-7xl mx-auto w-full animate-page-enter">
             <Suspense fallback={<PageLoader />}>
               <Outlet />
             </Suspense>
@@ -68,6 +73,7 @@ function AuthenticatedLayout({
         onOpen={onOpenCommandPalette}
         onClose={onCloseCommandPalette}
         onToggleSidebar={onToggleSidebar}
+        canManageUsers={can('users:manage')}
       />
     </div>
   );
@@ -129,6 +135,14 @@ function AppContent() {
           <Route path="/configuration-history" element={<ConfigurationHistory />} />
           <Route path="/backups" element={<BackupManagement />} />
           <Route path="/audit-logs" element={<AuditLogs />} />
+          <Route
+            path="/users"
+            element={
+              <ProtectedRoute requireAdmin>
+                <UserManagement />
+              </ProtectedRoute>
+            }
+          />
         </Route>
 
         <Route path="*" element={<Suspense fallback={<PageLoader />}><NotFound /></Suspense>} />

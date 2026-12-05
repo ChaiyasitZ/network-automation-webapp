@@ -34,13 +34,16 @@ const renderConfigTypeLabel = (configType) => {
 
 const BackupCard = memo(function BackupCard({
   backup,
+  canCreateBackup = true,
+  canRestoreBackup = true,
+  canDeleteBackup = true,
   onRestore,
   onPreview,
   onSetRestorePoint,
   onDelete,
 }) {
   return (
-    <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm border border-gray-200 dark:border-gray-700 hover:shadow-md transition-shadow flex flex-col">
+    <div className="h-full bg-white dark:bg-gray-800 rounded-lg shadow-sm border border-gray-200 dark:border-gray-700 hover:shadow-md hover:-translate-y-0.5 transition-all duration-200 ease-out flex flex-col">
       {/* Card Header */}
       <div className="p-3">
         <div className="flex items-center justify-between mb-2 gap-2">
@@ -83,13 +86,17 @@ const BackupCard = memo(function BackupCard({
       {/* Card Footer */}
       <div className="px-3 py-2 border-t border-gray-100 dark:border-gray-700 mt-auto">
         <div className="flex items-center justify-between">
-          <button
-            type="button"
-            onClick={() => onRestore(backup)}
-            className="btn btn-primary btn-sm"
-          >
-            <UploadIcon className="h-3 w-3 mr-1" />Restore
-          </button>
+          {canRestoreBackup ? (
+            <button
+              type="button"
+              onClick={() => onRestore(backup)}
+              className="btn btn-primary btn-sm"
+            >
+              <UploadIcon className="h-3 w-3 mr-1" />Restore
+            </button>
+          ) : (
+            <span className="text-[11px] text-gray-400 dark:text-gray-500">Read-only</span>
+          )}
           <div className="flex items-center gap-1.5">
             <button
               type="button"
@@ -100,7 +107,7 @@ const BackupCard = memo(function BackupCard({
             >
               <EyeIcon className="h-3.5 w-3.5" />
             </button>
-            {!backup.is_restore_point && (
+            {canCreateBackup && !backup.is_restore_point && (
               <button
                 type="button"
                 onClick={() => onSetRestorePoint(backup)}
@@ -111,15 +118,17 @@ const BackupCard = memo(function BackupCard({
                 <ShieldIcon className="h-3.5 w-3.5" />
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => onDelete(backup)}
-              className="btn btn-danger btn-sm"
-              title="Delete"
-              aria-label="Delete backup"
-            >
-              <TrashIcon className="h-3.5 w-3.5" />
-            </button>
+            {canDeleteBackup && (
+              <button
+                type="button"
+                onClick={() => onDelete(backup)}
+                className="btn btn-danger btn-sm"
+                title="Delete"
+                aria-label="Delete backup"
+              >
+                <TrashIcon className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
         </div>
       </div>

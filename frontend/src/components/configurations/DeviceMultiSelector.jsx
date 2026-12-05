@@ -64,14 +64,14 @@ const DeviceMultiSelector = memo(function DeviceMultiSelector({
             <span className="text-gray-500 dark:text-gray-400">Choose device(s)...</span>
           )}
           <ChevronDownIcon
-            className={`h-5 w-5 text-gray-400 transition-transform flex-shrink-0 ${
+            className={`h-5 w-5 text-gray-400 transition-transform duration-200 flex-shrink-0 ${
               showDropdown ? 'rotate-180' : ''
             }`}
           />
         </button>
 
         {showDropdown && (
-          <div className="absolute z-50 w-full mt-1 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl shadow-lg max-h-64 overflow-y-auto custom-scrollbar">
+          <div className="absolute z-50 w-full mt-1 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl shadow-lg max-h-64 overflow-y-auto custom-scrollbar animate-dropdown-in origin-top">
             <div className="px-4 py-2 border-b border-gray-100 dark:border-gray-700 flex items-center justify-between sticky top-0 bg-white dark:bg-gray-800 z-10">
               <label className="flex items-center gap-2 cursor-pointer text-sm text-gray-600 dark:text-gray-400">
                 <input

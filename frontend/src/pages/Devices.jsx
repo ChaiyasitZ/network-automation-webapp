@@ -19,6 +19,7 @@ import { PageHeader } from '../components/ui';
 import { useResponsive } from '../hooks/useResponsive';
 import { useConfirmation } from '../hooks/useConfirmation';
 import { useDevicesQuery, useInvalidateNetworkQueries } from '../hooks/useApiQueries';
+import { useAuth } from '../context/AuthContext';
 
 function Devices() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -26,6 +27,9 @@ function Devices() {
   const { confirmationState, showConfirmation } = useConfirmation();
   const formStyles = getFormStyles();
   const { invalidateDevices, invalidateAuditLogs } = useInvalidateNetworkQueries();
+  const { can } = useAuth();
+  const canWriteDevices = can('devices:write');
+  const canUseSsh = can('devices:ssh');
 
   const devicesQuery = useDevicesQuery({ refetchInterval: 30_000 });
   const devices = useMemo(() => devicesQuery.data || [], [devicesQuery.data]);
@@ -350,18 +354,20 @@ function Devices() {
         iconColor="blue"
         actions={
           <>
-            <button
-              type="button"
-              onClick={() => {
-                resetForm();
-                setEditingDevice(null);
-                setShowModal(true);
-              }}
-              className="btn btn-primary btn-md"
-            >
-              <PlusIcon className="h-4 w-4 mr-2" />
-              Add Device
-            </button>
+            {canWriteDevices && (
+              <button
+                type="button"
+                onClick={() => {
+                  resetForm();
+                  setEditingDevice(null);
+                  setShowModal(true);
+                }}
+                className="btn btn-primary btn-md"
+              >
+                <PlusIcon className="h-4 w-4 mr-2" />
+                Add Device
+              </button>
+            )}
             <button
               type="button"
               onClick={fetchDevices}
@@ -482,18 +488,24 @@ function Devices() {
               <div className="empty-state">
                 <ServerIcon className="empty-state-icon" />
                 <h3 className="empty-state-title">No devices found</h3>
-                <p className="empty-state-description">Get started by adding your first network device</p>
-                <button
-                  onClick={() => {
-                    resetForm();
-                    setEditingDevice(null);
-                    setShowModal(true);
-                  }}
-                  className="btn btn-primary btn-md mt-4"
-                >
-                  <PlusIcon className="h-4 w-4 mr-2" />
-                  Add First Device
-                </button>
+                <p className="empty-state-description">
+                  {canWriteDevices
+                    ? 'Get started by adding your first network device'
+                    : 'Ask a workspace administrator to add network devices'}
+                </p>
+                {canWriteDevices && (
+                  <button
+                    onClick={() => {
+                      resetForm();
+                      setEditingDevice(null);
+                      setShowModal(true);
+                    }}
+                    className="btn btn-primary btn-md mt-4"
+                  >
+                    <PlusIcon className="h-4 w-4 mr-2" />
+                    Add First Device
+                  </button>
+                )}
               </div>
             ) : (
               <div className="empty-state">
@@ -520,20 +532,23 @@ function Devices() {
         </div>
       ) : (
         <div className="space-y-1">
-          {paginatedDevices.map((device) => {
+          {paginatedDevices.map((device, idx) => {
             const deviceId = device.id || device._id;
             return (
-              <DeviceCardRow
-                key={deviceId}
-                device={device}
-                isTesting={testingDevice === deviceId}
-                isConnecting={connectingDevices.has(deviceId)}
-                onTestConnection={handleTestConnection}
-                onSshConnect={handleSshConnect}
-                onSshDisconnect={handleSshDisconnect}
-                onEdit={handleEdit}
-                onDelete={handleDelete}
-              />
+              <div key={deviceId} className="stagger-item" style={{ '--stagger-index': idx }}>
+                <DeviceCardRow
+                  device={device}
+                  isTesting={testingDevice === deviceId}
+                  isConnecting={connectingDevices.has(deviceId)}
+                  canUseSsh={canUseSsh}
+                  canWriteDevices={canWriteDevices}
+                  onTestConnection={handleTestConnection}
+                  onSshConnect={handleSshConnect}
+                  onSshDisconnect={handleSshDisconnect}
+                  onEdit={handleEdit}
+                  onDelete={handleDelete}
+                />
+              </div>
             );
           })}
         </div>

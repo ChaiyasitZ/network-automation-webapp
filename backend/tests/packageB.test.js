@@ -468,14 +468,14 @@ describe('Configuration Edit & Deploy Override Sync (routes/configurations.js)',
       .send({ generated_config: '   ' });
     expect(emptyBodyRes.status).toBe(400);
 
-    jest.spyOn(ConfigurationHistory, 'findOneByUser').mockResolvedValue({
+    jest.spyOn(ConfigurationHistory, 'findOneByWorkspace').mockResolvedValue({
       id: configId,
       user_id: userId,
       device_id: deviceId,
       status: 'generated',
       generated_config: 'hostname OLD',
     });
-    jest.spyOn(Device, 'findOneByUser').mockResolvedValue({
+    jest.spyOn(Device, 'findOneByWorkspace').mockResolvedValue({
       id: deviceId,
       name: 'R1-CORE',
       ip_address: '10.0.0.1',
@@ -511,7 +511,7 @@ describe('Configuration Edit & Deploy Override Sync (routes/configurations.js)',
       role: 'user',
     });
     jest.spyOn(AuditLog, 'record').mockResolvedValue(null);
-    jest.spyOn(ConfigurationHistory, 'findOneByUser').mockResolvedValue({
+    jest.spyOn(ConfigurationHistory, 'findOneByWorkspace').mockResolvedValue({
       id: configId,
       user_id: userId,
       device_id: deviceId,
@@ -519,7 +519,7 @@ describe('Configuration Edit & Deploy Override Sync (routes/configurations.js)',
       generated_config: 'hostname STALE-AI-CONFIG',
       deployment_config: 'hostname STALE-AI-CONFIG',
     });
-    jest.spyOn(Device, 'findOneByUser').mockResolvedValue({
+    jest.spyOn(Device, 'findOneByWorkspace').mockResolvedValue({
       id: deviceId,
       name: 'R1-CORE',
       ip_address: '10.0.0.1',

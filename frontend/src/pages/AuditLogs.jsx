@@ -4,7 +4,6 @@ import {
   ShieldCheck,
   RefreshCw,
   Search,
-  ChevronDown,
   ChevronRight,
   AlertTriangle,
 } from 'lucide-react';
@@ -51,6 +50,8 @@ function AuditLogs() {
       (log.summary || '').toLowerCase().includes(q) ||
       (log.device_name || '').toLowerCase().includes(q) ||
       (log.device_ip || '').toLowerCase().includes(q) ||
+      (log.actor_name || '').toLowerCase().includes(q) ||
+      (log.actor_email || '').toLowerCase().includes(q) ||
       (log.request_id || '').toLowerCase().includes(q) ||
       (log.resource_type || '').toLowerCase().includes(q)
     ));
@@ -113,7 +114,11 @@ function AuditLogs() {
               aria-expanded={isExpanded}
               className="p-1 text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 rounded focus:outline-none focus:ring-2 focus:ring-blue-500"
             >
-              {isExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+              <ChevronRight
+                className={`h-4 w-4 transition-transform duration-200 ${
+                  isExpanded ? 'rotate-90' : ''
+                }`}
+              />
             </button>
           );
         },
@@ -163,6 +168,27 @@ function AuditLogs() {
             </span>
           ) : (
             <span className="text-gray-400">-</span>
+          ),
+      },
+      {
+        key: 'actor_name',
+        header: 'Actor',
+        sortable: true,
+        className: 'whitespace-nowrap text-xs align-top',
+        render: (log) =>
+          log.actor_name || log.actor_email ? (
+            <div className="min-w-0">
+              <div className="font-medium text-gray-800 dark:text-gray-200 truncate max-w-[160px]">
+                {log.actor_name || log.actor_email}
+              </div>
+              {log.actor_role && (
+                <span className="text-[10px] uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                  {log.actor_role}
+                </span>
+              )}
+            </div>
+          ) : (
+            <span className="text-gray-400">System</span>
           ),
       },
       {

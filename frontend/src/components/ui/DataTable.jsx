@@ -149,7 +149,9 @@ const DataTable = memo(function DataTable({
                   {expanded && renderExpandedRow && (
                     <tr className="bg-gray-50/70 dark:bg-gray-900/40">
                       <td colSpan={columns.length} className={cellPadding}>
-                        {renderExpandedRow(row)}
+                        <div className="animate-panel-reveal">
+                          {renderExpandedRow(row)}
+                        </div>
                       </td>
                     </tr>
                   )}

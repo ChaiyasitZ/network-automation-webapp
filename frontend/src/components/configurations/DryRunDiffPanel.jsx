@@ -29,7 +29,7 @@ const DryRunDiffPanel = memo(function DryRunDiffPanel({ dryRunResult, onDismiss 
         : 'Baseline: None';
 
   return (
-    <div className="bg-gray-50 dark:bg-gray-800/70 rounded-lg p-4 border border-gray-200 dark:border-gray-700 space-y-3">
+    <div className="bg-gray-50 dark:bg-gray-800/70 rounded-lg p-4 border border-gray-200 dark:border-gray-700 space-y-3 animate-panel-reveal">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <GitCompare className="h-4 w-4 text-purple-600 dark:text-purple-400" />
@@ -176,23 +176,25 @@ const DryRunDiffPanel = memo(function DryRunDiffPanel({ dryRunResult, onDismiss 
       )}
 
       {/* Diff Lines (Unified or Side-by-Side) */}
-      {viewMode === 'split' ? (
-        <SideBySideDiffViewer
-          rows={sideBySideRows}
-          leftTitle={baselineTitle}
-          rightTitle="Proposed CLI"
-          maxHeight={280}
-          emptyMessage="No configuration differences detected."
-        />
-      ) : (
-        <VirtualizedCodeViewer
-          diffLines={dryRunResult.diff?.lines || []}
-          maxHeight={280}
-          emptyMessage="No configuration differences detected."
-          showLineNumbers={true}
-          copyLabel="Copy Diff"
-        />
-      )}
+      <div key={viewMode} className="animate-fade-in">
+        {viewMode === 'split' ? (
+          <SideBySideDiffViewer
+            rows={sideBySideRows}
+            leftTitle={baselineTitle}
+            rightTitle="Proposed CLI"
+            maxHeight={280}
+            emptyMessage="No configuration differences detected."
+          />
+        ) : (
+          <VirtualizedCodeViewer
+            diffLines={dryRunResult.diff?.lines || []}
+            maxHeight={280}
+            emptyMessage="No configuration differences detected."
+            showLineNumbers={true}
+            copyLabel="Copy Diff"
+          />
+        )}
+      </div>
     </div>
   );
 });

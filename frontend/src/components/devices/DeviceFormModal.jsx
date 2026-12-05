@@ -23,10 +23,14 @@ const DeviceFormModal = memo(function DeviceFormModal({
 
   return (
     <Dialog open={isOpen} onClose={onClose} className="relative z-50">
-      <DialogBackdrop className="fixed inset-0 bg-gray-900/50 backdrop-blur-sm" />
+      <DialogBackdrop
+        transition
+        className="fixed inset-0 bg-gray-900/50 backdrop-blur-sm transition duration-200 ease-out data-[closed]:opacity-0"
+      />
       <div className="fixed inset-0 flex items-center justify-center p-4 overflow-y-auto modal-scrollbar">
         <DialogPanel
-          className={`bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-2xl shadow-2xl w-full max-h-[90vh] overflow-y-auto modal-scrollbar animate-fade-in ${formStyles.modalWidth}`}
+          transition
+          className={`bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-2xl shadow-2xl w-full max-h-[90vh] overflow-y-auto modal-scrollbar transition duration-200 ease-smooth data-[closed]:opacity-0 data-[closed]:scale-95 data-[closed]:translate-y-2 ${formStyles.modalWidth}`}
         >
           <form onSubmit={onSubmit}>
             <div className={`border-b border-gray-100 dark:border-gray-700 ${formStyles.modalPadding}`}>

@@ -53,8 +53,6 @@ function BackupCreationModal({
     }
   }, [isOpen]);
 
-  if (!isOpen) return null;
-
   const getStepStatus = (stepId) => {
     const stepOrder = BACKUP_STEPS.map(s => s.id);
     const currentIndex = stepOrder.indexOf(currentStep);
@@ -106,11 +104,17 @@ function BackupCreationModal({
       className="relative z-50"
     >
       {/* Backdrop */}
-      <DialogBackdrop className="fixed inset-0 bg-black/50 backdrop-blur-sm transition-opacity" />
+      <DialogBackdrop
+        transition
+        className="fixed inset-0 bg-black/50 backdrop-blur-sm transition duration-200 ease-out data-[closed]:opacity-0"
+      />
       
       {/* Modal Container */}
       <div className="fixed inset-0 overflow-y-auto flex items-center justify-center p-4">
-        <DialogPanel className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl shadow-2xl max-w-md w-full animate-fade-in">
+        <DialogPanel
+          transition
+          className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl shadow-2xl max-w-md w-full transition duration-200 ease-smooth data-[closed]:opacity-0 data-[closed]:scale-95 data-[closed]:translate-y-2"
+        >
           {/* Header */}
           <div className="px-6 py-4 border-b border-gray-100 dark:border-gray-700">
             <div className="flex items-center justify-between">

@@ -14,9 +14,15 @@ const BackupRestoreModal = memo(function BackupRestoreModal({
 }) {
   return (
     <Dialog open={isOpen && Boolean(selectedBackup)} onClose={onClose} className="relative z-50">
-      <DialogBackdrop className="fixed inset-0 bg-black/50 backdrop-blur-sm" />
+      <DialogBackdrop
+        transition
+        className="fixed inset-0 bg-black/50 backdrop-blur-sm transition duration-200 ease-out data-[closed]:opacity-0"
+      />
       <div className="fixed inset-0 flex items-center justify-center p-4 overflow-y-auto modal-scrollbar">
-        <DialogPanel className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-left overflow-hidden shadow-xl max-w-lg w-full animate-fade-in">
+        <DialogPanel
+          transition
+          className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-left overflow-hidden shadow-xl max-w-lg w-full transition duration-200 ease-smooth data-[closed]:opacity-0 data-[closed]:scale-95 data-[closed]:translate-y-2"
+        >
           {selectedBackup && (
             <>
               <div className="px-4 pt-5 pb-4 sm:p-6 sm:pb-4">

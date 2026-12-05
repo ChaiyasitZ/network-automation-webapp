@@ -12,7 +12,14 @@ function Login() {
   useEffect(() => {
     const error = searchParams.get('error');
     if (error) {
-      toast.error(`Authentication failed: ${error.replace(/_/g, ' ')}`);
+      const errorMessages = {
+        email_domain_not_allowed: 'Your email domain is not authorized to access this workspace.',
+        account_deactivated: 'Your account has been deactivated. Contact a workspace administrator.',
+        invalid_oauth_state: 'Sign-in session expired or invalid. Please try again.',
+      };
+      toast.error(
+        errorMessages[error] || `Authentication failed: ${error.replace(/_/g, ' ')}`
+      );
     }
   }, [searchParams]);
 

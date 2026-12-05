@@ -3,46 +3,49 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import toast from 'react-hot-toast';
 
+const ERROR_MESSAGES = {
+  email_domain_not_allowed: 'Your email domain is not authorized to access this workspace.',
+  account_deactivated: 'Your account has been deactivated. Contact a workspace administrator.',
+  invalid_oauth_state: 'Sign-in session expired or invalid. Please try signing in again.',
+  auth_failed: 'Google authentication failed. Please try again.',
+  token_generation_failed: 'Failed to initialize session. Please try again.',
+};
+
 function AuthCallback() {
-  const { handleAuthCallback, isAuthenticated, loading } = useAuth();
+  const { exchangeAuthCode, isAuthenticated, loading } = useAuth();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const processedRef = useRef(false);
 
-  // Process OAuth callback tokens
+  // Process one-time OAuth authorization code (no JWTs in URL)
   useEffect(() => {
-    // Prevent duplicate processing (React Strict Mode calls useEffect twice)
     if (processedRef.current) return;
     processedRef.current = true;
 
     const processCallback = async () => {
-      const token = searchParams.get('token');
-      const refreshToken = searchParams.get('refreshToken');
+      const code = searchParams.get('code');
       const error = searchParams.get('error');
 
       if (error) {
-        toast.error(`Authentication failed: ${error.replace(/_/g, ' ')}`);
+        toast.error(ERROR_MESSAGES[error] || `Authentication failed: ${error.replace(/_/g, ' ')}`);
         navigate('/login', { replace: true });
         return;
       }
 
-      if (token) {
-        const success = await handleAuthCallback(token, refreshToken);
+      if (code) {
+        const success = await exchangeAuthCode(code);
         if (!success) {
-          toast.error('Failed to authenticate');
+          toast.error('Authorization code expired or invalid. Please sign in again.');
           navigate('/login', { replace: true });
         }
-        // Don't navigate here — let the reactive effect below handle it
-        // once isAuthenticated is actually true in React state
       } else {
         navigate('/login', { replace: true });
       }
     };
 
     processCallback();
-  }, [searchParams, handleAuthCallback, navigate]);
+  }, [searchParams, exchangeAuthCode, navigate]);
 
-  // Navigate to dashboard only after React state confirms authentication
   useEffect(() => {
     if (isAuthenticated && !loading) {
       toast.success('Welcome back!');

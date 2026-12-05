@@ -2,8 +2,8 @@ import { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
+import { ROLE_META, normalizeRole } from '../utils/rbac';
 import { 
-  UserCircleIcon, 
   LogOutIcon,
   ChevronDownIcon,
   SunIcon,
@@ -12,10 +12,13 @@ import {
 
 function UserMenu({ collapsed = false }) {
   const navigate = useNavigate();
-  const { user, logout, isAuthenticated } = useAuth();
+  const { user, role, logout, isAuthenticated } = useAuth();
   const { isDark, toggleTheme } = useTheme();
   const [isOpen, setIsOpen] = useState(false);
   const menuRef = useRef(null);
+
+  const normalizedRole = normalizeRole(role || user?.role);
+  const roleMeta = ROLE_META[normalizedRole] || ROLE_META.viewer;
 
   // Close menu when clicking outside
   useEffect(() => {
@@ -90,7 +93,7 @@ function UserMenu({ collapsed = false }) {
 
       {/* Dropdown Menu */}
       {isOpen && (
-        <div className={`absolute ${collapsed ? 'left-full ml-2' : 'left-0 right-0'} bottom-full mb-2 bg-white dark:bg-gray-800 rounded-2xl shadow-xl border border-gray-200 dark:border-gray-700 overflow-hidden z-50 min-w-max`}>
+        <div className={`absolute ${collapsed ? 'left-full ml-2' : 'left-0 right-0'} bottom-full mb-2 bg-white dark:bg-gray-800 rounded-2xl shadow-xl border border-gray-200 dark:border-gray-700 overflow-hidden z-50 min-w-max animate-dropdown-up origin-bottom`}>
           {/* User Info Header */}
           <div className="p-4 bg-gradient-to-r from-gray-50 to-gray-100 dark:from-gray-800 dark:to-gray-700">
             <div className="flex items-center gap-3">
@@ -113,11 +116,16 @@ function UserMenu({ collapsed = false }) {
                 <p className="text-sm text-gray-500 dark:text-gray-400">
                   {user.email}
                 </p>
-                {user.role === 'admin' && (
-                  <span className="inline-block mt-1 px-2 py-0.5 text-xs font-medium bg-purple-100 dark:bg-purple-900/50 text-purple-700 dark:text-purple-300 rounded-full">
-                    Admin
+                <div className="flex items-center gap-1.5 mt-1">
+                  <span className={`inline-block px-2 py-0.5 text-xs font-medium rounded-full ${roleMeta.badgeClass}`}>
+                    {roleMeta.label}
                   </span>
-                )}
+                  {user.workspaceId && (
+                    <span className="inline-block px-2 py-0.5 text-[11px] font-mono bg-gray-100 dark:bg-gray-600 text-gray-600 dark:text-gray-300 rounded-full">
+                      ws: {user.workspaceId}
+                    </span>
+                  )}
+                </div>
               </div>
             </div>
           </div>

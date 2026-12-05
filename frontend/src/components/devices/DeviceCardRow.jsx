@@ -7,6 +7,8 @@ const DeviceCardRow = memo(function DeviceCardRow({
   device,
   isTesting,
   isConnecting,
+  canUseSsh = true,
+  canWriteDevices = true,
   onTestConnection,
   onSshConnect,
   onSshDisconnect,
@@ -63,51 +65,61 @@ const DeviceCardRow = memo(function DeviceCardRow({
               <StatusBadge status="connected" label="SSH Connected" size="sm" dot />
             )}
 
-            <div className="hidden sm:block w-px h-5 bg-gray-200 dark:bg-gray-700" />
-
-            <button
-              onClick={() => onTestConnection(device)}
-              disabled={isTesting}
-              className="btn btn-outline-primary btn-sm"
-              aria-label="Test SSH connection"
-            >
-              {isTesting ? 'Testing...' : 'Test SSH'}
-            </button>
-            {device.ssh_status === 'connected' ? (
-              <button
-                onClick={() => onSshDisconnect(device)}
-                disabled={isConnecting}
-                className="btn btn-warning btn-sm"
-                aria-label="Disconnect SSH"
-              >
-                Disconnect
-              </button>
-            ) : (
-              <button
-                onClick={() => onSshConnect(device)}
-                disabled={isConnecting}
-                className="btn btn-success btn-sm"
-                aria-label="Connect SSH"
-              >
-                Connect
-              </button>
+            {(canUseSsh || canWriteDevices) && (
+              <div className="hidden sm:block w-px h-5 bg-gray-200 dark:bg-gray-700" />
             )}
-            <button
-              onClick={() => onEdit(device)}
-              className="btn btn-ghost btn-sm"
-              aria-label="Edit device"
-              title="Edit device"
-            >
-              <PencilIcon className="h-3.5 w-3.5" />
-            </button>
-            <button
-              onClick={() => onDelete(device)}
-              className="btn btn-outline-danger btn-sm"
-              aria-label="Delete device"
-              title="Delete device"
-            >
-              <TrashIcon className="h-3.5 w-3.5" />
-            </button>
+
+            {canUseSsh && (
+              <>
+                <button
+                  onClick={() => onTestConnection(device)}
+                  disabled={isTesting}
+                  className="btn btn-outline-primary btn-sm"
+                  aria-label="Test SSH connection"
+                >
+                  {isTesting ? 'Testing...' : 'Test SSH'}
+                </button>
+                {device.ssh_status === 'connected' ? (
+                  <button
+                    onClick={() => onSshDisconnect(device)}
+                    disabled={isConnecting}
+                    className="btn btn-warning btn-sm"
+                    aria-label="Disconnect SSH"
+                  >
+                    Disconnect
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => onSshConnect(device)}
+                    disabled={isConnecting}
+                    className="btn btn-success btn-sm"
+                    aria-label="Connect SSH"
+                  >
+                    Connect
+                  </button>
+                )}
+              </>
+            )}
+            {canWriteDevices && (
+              <>
+                <button
+                  onClick={() => onEdit(device)}
+                  className="btn btn-ghost btn-sm"
+                  aria-label="Edit device"
+                  title="Edit device"
+                >
+                  <PencilIcon className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  onClick={() => onDelete(device)}
+                  className="btn btn-outline-danger btn-sm"
+                  aria-label="Delete device"
+                  title="Delete device"
+                >
+                  <TrashIcon className="h-3.5 w-3.5" />
+                </button>
+              </>
+            )}
           </div>
         </div>
       </div>

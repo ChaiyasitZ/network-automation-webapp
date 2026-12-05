@@ -19,12 +19,19 @@ import { PageHeader } from '../components/ui';
 import { useConfirmation } from '../hooks/useConfirmation';
 import { useResponsive } from '../hooks/useResponsive';
 import { useDevicesQuery, useInvalidateNetworkQueries } from '../hooks/useApiQueries';
+import { useAuth } from '../context/AuthContext';
+import { canDeployConfiguration } from '../utils/rbac';
 import { validateConfigPrompt, getValidationErrorMessage } from '../utils/promptValidator';
 
 function Configurations() {
   const { getFormStyles } = useResponsive();
   const formStyles = getFormStyles();
   const { invalidateConfigurations, invalidateBackups, invalidateAuditLogs } = useInvalidateNetworkQueries();
+  const { role, policy, can } = useAuth();
+  const canGenerate = can('configs:generate');
+  const canEditConfig = can('configs:edit');
+  const canDryRun = can('configs:dry_run');
+  const canDeployAll = can('configs:deploy');
 
   const devicesQuery = useDevicesQuery({ status: 'active' });
   const devices = useMemo(() => devicesQuery.data || [], [devicesQuery.data]);
@@ -47,6 +54,7 @@ function Configurations() {
   const [editedConfig, setEditedConfig] = useState('');
   const [isSavingEdit, setIsSavingEdit] = useState(false);
   const [isEdited, setIsEdited] = useState(false);
+  const [isRequestingApproval, setIsRequestingApproval] = useState(false);
   const [showConfigProgressModal, setShowConfigProgressModal] = useState(false);
   const [generationError, setGenerationError] = useState(null);
 
@@ -55,6 +63,14 @@ function Configurations() {
 
   const displayConfig = generatedConfig?.generated_config;
   const handleDismissDryRun = useCallback(() => setDryRunResult(null), []);
+  const canDeployCurrent = generatedConfig
+    ? canDeployConfiguration(role, generatedConfig, policy)
+    : false;
+  const needsApprovalToDeploy =
+    Boolean(policy?.requireChangeApproval) &&
+    role === 'operator' &&
+    generatedConfig?.status === 'generated' &&
+    generatedConfig?.approval_status !== 'approved';
 
   // Translation dictionary for network configuration terms
   const translationDict = useMemo(() => ({
@@ -397,6 +413,29 @@ function Configurations() {
       toast.error(`Dry-Run failed: ${errMsg}`, { id: toastId, duration: 6000 });
     } finally {
       setIsRunningDryRun(false);
+    }
+  };
+
+  const handleRequestApproval = async () => {
+    if (!generatedConfig) return;
+    const configId = generatedConfig.id || generatedConfig._id;
+    if (!configId) return;
+
+    setIsRequestingApproval(true);
+    try {
+      const response = await axios.post(`/configurations/${configId}/request-approval`);
+      if (response.data?.success) {
+        setGeneratedConfig((prev) =>
+          prev ? { ...prev, approval_status: 'pending' } : prev
+        );
+        invalidateConfigurations();
+        invalidateAuditLogs();
+        toast.success('Submitted for Approver/Admin review!');
+      }
+    } catch (error) {
+      toast.error(error.response?.data?.message || 'Failed to request approval');
+    } finally {
+      setIsRequestingApproval(false);
     }
   };
 
@@ -767,9 +806,15 @@ function Configurations() {
                 </div>
               </div>
 
+              {!canGenerate && (
+                <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300">
+                  Your current role (<strong>{role}</strong>) has read-only access. Ask an administrator for Operator or higher permissions to generate configurations.
+                </div>
+              )}
+
               <button
                 type="submit"
-                disabled={isGenerating || selectedDevices.length === 0 || !prompt || prompt.length < 10}
+                disabled={!canGenerate || isGenerating || selectedDevices.length === 0 || !prompt || prompt.length < 10}
                 className="btn btn-primary btn-md w-full"
               >
                 {isGenerating ? (
@@ -812,31 +857,48 @@ function Configurations() {
             <h2 className="text-base font-medium text-gray-900 dark:text-white">Configuration Preview</h2>
             {generatedConfig && generatedConfig.status === 'generated' && (
               <div className="flex items-center space-x-2">
-                <button
-                  onClick={handleDryRunConfiguration}
-                  disabled={isRunningDryRun || isApplying}
-                  className="btn btn-secondary btn-sm"
-                  title="Check safety policy, interfaces, and config diff before deploying"
-                >
-                  {isRunningDryRun ? (
-                    <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-current mr-2"></div>
-                  ) : (
-                    <GitCompare className="h-4 w-4 mr-2" />
-                  )}
-                  {isRunningDryRun ? 'Checking...' : 'Dry-Run / Diff'}
-                </button>
-                <button
-                  onClick={handleApplyConfiguration}
-                  disabled={isApplying || isRunningDryRun}
-                  className="btn btn-primary btn-sm"
-                >
-                  {isApplying ? (
-                    <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white mr-2"></div>
-                  ) : (
-                    <CheckCircleIcon className="h-4 w-4 mr-2" />
-                  )}
-                  {isApplying ? 'Deploying...' : 'Deploy'}
-                </button>
+                {canDryRun && (
+                  <button
+                    onClick={handleDryRunConfiguration}
+                    disabled={isRunningDryRun || isApplying}
+                    className="btn btn-secondary btn-sm"
+                    title="Check safety policy, interfaces, and config diff before deploying"
+                  >
+                    {isRunningDryRun ? (
+                      <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-current mr-2"></div>
+                    ) : (
+                      <GitCompare className="h-4 w-4 mr-2" />
+                    )}
+                    {isRunningDryRun ? 'Checking...' : 'Dry-Run / Diff'}
+                  </button>
+                )}
+                {canDeployCurrent ? (
+                  <button
+                    onClick={handleApplyConfiguration}
+                    disabled={isApplying || isRunningDryRun}
+                    className="btn btn-primary btn-sm"
+                  >
+                    {isApplying ? (
+                      <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white mr-2"></div>
+                    ) : (
+                      <CheckCircleIcon className="h-4 w-4 mr-2" />
+                    )}
+                    {isApplying ? 'Deploying...' : 'Deploy'}
+                  </button>
+                ) : needsApprovalToDeploy ? (
+                  <button
+                    type="button"
+                    onClick={handleRequestApproval}
+                    disabled={isRequestingApproval || generatedConfig.approval_status === 'pending'}
+                    className="btn btn-warning btn-sm"
+                  >
+                    {generatedConfig.approval_status === 'pending'
+                      ? 'Pending Approval'
+                      : isRequestingApproval
+                        ? 'Submitting...'
+                        : 'Request Approval'}
+                  </button>
+                ) : null}
               </div>
             )}
           </div>
@@ -861,7 +923,7 @@ function Configurations() {
                     {multiDeviceResults.filter(r => r.success).length}/{multiDeviceResults.length} devices generated
                   </span>
                 </div>
-                {multiDeviceResults.filter(r => r.success && r.configuration?.status === 'generated').length > 1 && (
+                {canDeployAll && multiDeviceResults.filter(r => r.success && r.configuration?.status === 'generated').length > 1 && (
                   <button
                     onClick={handleApplyAllConfigurations}
                     disabled={isApplyingAll || isApplying}
@@ -1035,7 +1097,7 @@ function Configurations() {
                 <div className="flex items-center justify-between">
                   <h3 className="text-sm font-medium text-gray-700 dark:text-gray-300">Configuration</h3>
                   <div className="flex space-x-2">
-                    {!isEditing ? (
+                    {canEditConfig && (!isEditing ? (
                       <button
                         onClick={() => {
                           setIsEditing(true);
@@ -1064,7 +1126,7 @@ function Configurations() {
                           Cancel
                         </button>
                       </>
-                    )}
+                    ))}
                   </div>
                 </div>
 

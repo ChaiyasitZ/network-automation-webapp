@@ -128,6 +128,21 @@ export function useAuditLogsQuery({ status = 'all', limit = 50, offset = 0 } = {
   });
 }
 
+export function useWorkspaceUsersQuery({ enabled = true } = {}) {
+  return useQuery({
+    queryKey: queryKeys.users,
+    queryFn: async () => {
+      const response = await axios.get('/users');
+      return {
+        users: response.data?.users || [],
+        workspaceId: response.data?.workspaceId || 'default',
+        policy: response.data?.policy || { requireChangeApproval: false },
+      };
+    },
+    enabled,
+  });
+}
+
 export function useInvalidateNetworkQueries() {
   const qc = useQueryClient();
 
@@ -147,12 +162,17 @@ export function useInvalidateNetworkQueries() {
     return qc.invalidateQueries({ queryKey: ['auditLogs'] });
   }, [qc]);
 
+  const invalidateUsers = useCallback(() => {
+    return qc.invalidateQueries({ queryKey: ['users'] });
+  }, [qc]);
+
   const invalidateAll = useCallback(() => {
     return Promise.all([
       qc.invalidateQueries({ queryKey: ['devices'] }),
       qc.invalidateQueries({ queryKey: ['configurations'] }),
       qc.invalidateQueries({ queryKey: ['backups'] }),
       qc.invalidateQueries({ queryKey: ['auditLogs'] }),
+      qc.invalidateQueries({ queryKey: ['users'] }),
     ]);
   }, [qc]);
 
@@ -161,6 +181,7 @@ export function useInvalidateNetworkQueries() {
     invalidateConfigurations,
     invalidateBackups,
     invalidateAuditLogs,
+    invalidateUsers,
     invalidateAll,
-  }), [invalidateDevices, invalidateConfigurations, invalidateBackups, invalidateAuditLogs, invalidateAll]);
+  }), [invalidateDevices, invalidateConfigurations, invalidateBackups, invalidateAuditLogs, invalidateUsers, invalidateAll]);
 }
