@@ -215,13 +215,13 @@ describe('Device Validation Schema', () => {
   });
 
   describe('IP address validation', () => {
-    test('should accept valid IPv4 addresses', () => {
+    test('should accept valid routable/private IPv4 addresses', () => {
       const validIPs = [
         '192.168.1.1',
         '10.0.0.1',
         '172.16.0.1',
-        '255.255.255.255',
-        '0.0.0.0'
+        '198.51.100.10',
+        '10.255.255.1'
       ];
       
       for (const ip of validIPs) {
@@ -235,6 +235,31 @@ describe('Device Validation Schema', () => {
         
         const { error } = deviceSchema.validate(device);
         expect(error).toBeUndefined();
+      }
+    });
+
+    test('should reject SSRF-blocked IP addresses (loopback, metadata, unspecified, multicast, broadcast)', () => {
+      const blockedIPs = [
+        '127.0.0.1',
+        '169.254.169.254',
+        '0.0.0.0',
+        '224.0.0.1',
+        '255.255.255.255',
+        '::1',
+        'fe80::1'
+      ];
+
+      for (const ip of blockedIPs) {
+        const device = {
+          name: 'Test',
+          type: 'router',
+          ip_address: ip,
+          username: 'admin',
+          password: 'pass'
+        };
+
+        const { error } = deviceSchema.validate(device);
+        expect(error).toBeDefined();
       }
     });
 

@@ -1,4 +1,5 @@
 import { getSupabaseClient, isValidUuid } from '../lib/supabase.js';
+import { encryptBackupConfig, decryptBackupConfig } from '../utils/crypto.js';
 
 let warnedMissingM1Columns = false;
 
@@ -34,7 +35,10 @@ export function formatConfig(row) {
     prompt: row.prompt,
     generated_config: row.generated_config ?? null,
     deployment_config: row.deployment_config ?? null,
-    deployed_config: row.deployed_config ?? null,
+    deployed_config:
+      row.deployed_config !== null && row.deployed_config !== undefined
+        ? decryptBackupConfig(row.deployed_config)
+        : null,
     status: row.status || 'generated',
     approval_status: row.approval_status || 'not_required',
     approved_by: row.approved_by ?? null,
@@ -71,7 +75,7 @@ export async function create(data) {
     prompt: data.prompt,
     generated_config: data.generated_config ?? null,
     deployment_config: data.deployment_config ?? null,
-    deployed_config: data.deployed_config ?? null,
+    deployed_config: data.deployed_config ? encryptBackupConfig(data.deployed_config) : null,
     status: data.status || 'generated',
     approval_status: data.approval_status || 'not_required',
     approved_by: data.approved_by ?? null,
@@ -416,10 +420,19 @@ export async function findAnalyticsSince(userId, dateThreshold) {
   return data || [];
 }
 
+function encryptHistoryFields(updates) {
+  if (!updates || typeof updates !== 'object') return updates;
+  const copy = { ...updates };
+  if (copy.deployed_config) {
+    copy.deployed_config = encryptBackupConfig(copy.deployed_config);
+  }
+  return copy;
+}
+
 export async function updateById(id, updates) {
   if (!isValidUuid(id)) return null;
   const supabase = getSupabaseClient();
-  let payload = { ...updates, updated_at: Date.now() };
+  let payload = { ...encryptHistoryFields(updates), updated_at: Date.now() };
 
   let { data, error } = await supabase
     .from('configuration_histories')
@@ -476,7 +489,7 @@ export async function updateById(id, updates) {
 export async function updateByIdAndWorkspace(id, workspaceId = 'default', updates) {
   if (!isValidUuid(id) || !workspaceId) return null;
   const supabase = getSupabaseClient();
-  const payload = { ...updates, updated_at: Date.now() };
+  const payload = { ...encryptHistoryFields(updates), updated_at: Date.now() };
 
   let { data, error } = await supabase
     .from('configuration_histories')
@@ -505,7 +518,7 @@ export async function updateByIdAndUser(id, userId, updates) {
   const supabase = getSupabaseClient();
   const { data, error } = await supabase
     .from('configuration_histories')
-    .update({ ...updates, updated_at: Date.now() })
+    .update({ ...encryptHistoryFields(updates), updated_at: Date.now() })
     .eq('id', id)
     .eq('user_id', userId)
     .select('*')

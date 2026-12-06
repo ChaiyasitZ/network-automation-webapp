@@ -54,6 +54,14 @@ const DeviceCardRow = memo(function DeviceCardRow({
                 {device.location && (
                   <span className="text-xs text-gray-400">• {device.location}</span>
                 )}
+                {device.allow_legacy_ssh && (
+                  <span
+                    className="text-[11px] px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 font-medium"
+                    title="Legacy SSH algorithms enabled for this device"
+                  >
+                    Legacy SSH
+                  </span>
+                )}
               </div>
             </div>
           </div>

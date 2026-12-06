@@ -84,6 +84,13 @@ export const config = {
   // Security Configuration
   security: {
     deviceEncryptionKey: process.env.DEVICE_ENCRYPTION_KEY || '',
+    backupEncryptionKey:
+      process.env.BACKUP_ENCRYPTION_KEY || process.env.DEVICE_ENCRYPTION_KEY || '',
+    allowedDeviceCidrs: parseCsvList(process.env.ALLOWED_DEVICE_CIDRS),
+    enableRateLimit:
+      process.env.ENABLE_RATE_LIMIT !== undefined
+        ? process.env.ENABLE_RATE_LIMIT === 'true'
+        : nodeEnv !== 'test',
   },
 
   // CORS Configuration

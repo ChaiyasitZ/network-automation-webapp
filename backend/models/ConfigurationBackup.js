@@ -1,4 +1,5 @@
 import { getSupabaseClient, isValidUuid } from '../lib/supabase.js';
+import { encryptBackupConfig, decryptBackupConfig } from '../utils/crypto.js';
 
 const METADATA_COLUMNS =
   'id, workspace_id, user_id, device_id, backup_name, description, backup_type, config_type, file_size, config_hash, created_by, is_restore_point, tags, created_at, updated_at';
@@ -51,8 +52,14 @@ export function formatBackup(row, { includeConfig = true } = {}) {
   };
 
   if (includeConfig) {
-    formatted.running_config = row.running_config ?? null;
-    formatted.startup_config = row.startup_config ?? null;
+    formatted.running_config =
+      row.running_config !== null && row.running_config !== undefined
+        ? decryptBackupConfig(row.running_config)
+        : null;
+    formatted.startup_config =
+      row.startup_config !== null && row.startup_config !== undefined
+        ? decryptBackupConfig(row.startup_config)
+        : null;
   }
 
   return formatted;
@@ -70,8 +77,8 @@ export async function create(data) {
     device_id: data.device_id,
     backup_name: data.backup_name,
     description: data.description ?? null,
-    running_config: data.running_config ?? null,
-    startup_config: data.startup_config ?? null,
+    running_config: data.running_config ? encryptBackupConfig(data.running_config) : null,
+    startup_config: data.startup_config ? encryptBackupConfig(data.startup_config) : null,
     backup_type: data.backup_type || 'manual',
     config_type: data.config_type || 'running-config',
     file_size: data.file_size ?? 0,
@@ -246,9 +253,16 @@ export async function findDuplicateHash(deviceId, configHash) {
 export async function updateById(id, updates) {
   if (!isValidUuid(id)) return null;
   const supabase = getSupabaseClient();
+  const safeUpdates = { ...updates };
+  if (safeUpdates.running_config) {
+    safeUpdates.running_config = encryptBackupConfig(safeUpdates.running_config);
+  }
+  if (safeUpdates.startup_config) {
+    safeUpdates.startup_config = encryptBackupConfig(safeUpdates.startup_config);
+  }
   let { data, error } = await supabase
     .from('configuration_backups')
-    .update(updates)
+    .update(safeUpdates)
     .eq('id', id)
     .select(METADATA_COLUMNS)
     .maybeSingle();
@@ -257,7 +271,7 @@ export async function updateById(id, updates) {
     warnMissingWorkspaceOnce();
     ({ data, error } = await supabase
       .from('configuration_backups')
-      .update(updates)
+      .update(safeUpdates)
       .eq('id', id)
       .select(LEGACY_METADATA_COLUMNS)
       .maybeSingle());

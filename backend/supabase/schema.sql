@@ -74,6 +74,7 @@ CREATE TABLE IF NOT EXISTS public.devices (
   username TEXT NOT NULL,
   password TEXT NOT NULL,
   enable_password TEXT,
+  allow_legacy_ssh BOOLEAN NOT NULL DEFAULT FALSE,
   description TEXT,
   location TEXT,
   model TEXT,

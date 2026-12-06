@@ -1,12 +1,17 @@
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
-import rateLimit from 'express-rate-limit';
 import cookieParser from 'cookie-parser';
 import { config } from './config/config.js';
 import { checkSupabaseHealth } from './lib/supabase.js';
 import sshService from './services/sshService.js';
 import { requestCorrelationMiddleware } from './utils/logger.js';
+import {
+  globalApiLimiter,
+  authLimiter,
+  llmLimiter,
+  sshActionLimiter,
+} from './middleware/rateLimiters.js';
 
 // Performance middleware
 import { compressionMiddleware, responseTimeMiddleware } from './middleware/performance.js';
@@ -24,28 +29,45 @@ const app = express();
 // Request correlation ID for tracing & audit logs
 app.use(requestCorrelationMiddleware);
 
-// Security middleware
+// Security middleware — strict Content Security Policy (fonts are self-hosted)
+const cspConnectSrc = ["'self'"];
+if (config.supabase.url) {
+  cspConnectSrc.push(config.supabase.url);
+}
+
 app.use(
   helmet({
-    contentSecurityPolicy: false,
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'"],
+        styleSrc: ["'self'", "'unsafe-inline'"],
+        fontSrc: ["'self'", 'data:'],
+        imgSrc: ["'self'", 'data:', 'https://lh3.googleusercontent.com'],
+        connectSrc: cspConnectSrc,
+        objectSrc: ["'none'"],
+        baseUri: ["'self'"],
+        frameAncestors: ["'none'"],
+      },
+    },
     crossOriginEmbedderPolicy: false,
   })
 );
 
-// Rate limiting
-const limiter = rateLimit({
-  windowMs: 5 * 60 * 1000,
-  max: 1000,
-  message: {
-    success: false,
-    message: 'Too many requests from this IP, please try again later.',
-  },
-  skip: (req) => req.url.includes('/health'),
-});
-
-if (config.server.nodeEnv === 'production') {
-  app.use('/api/', limiter);
-}
+// Baseline + granular endpoint rate limiters (active in dev & prod; toggled via ENABLE_RATE_LIMIT)
+app.use('/api/', globalApiLimiter);
+app.use('/api/auth/refresh', authLimiter);
+app.use('/api/auth/exchange', authLimiter);
+app.use('/api/configurations/generate', llmLimiter);
+app.use('/api/configurations/generate-multi', llmLimiter);
+app.post('/api/configurations/apply', sshActionLimiter);
+app.post('/api/configurations/apply-multi', sshActionLimiter);
+app.post('/api/backups', sshActionLimiter);
+app.post('/api/backups/custom', sshActionLimiter);
+app.post('/api/backups/:id/restore', sshActionLimiter);
+app.post('/api/devices/:id/test', sshActionLimiter);
+app.post('/api/devices/:id/ssh/connect', sshActionLimiter);
+app.post('/api/devices/:id/ssh/disconnect', sshActionLimiter);
 
 // CORS (with credentials for HttpOnly refresh cookie)
 app.use(cors(config.cors));

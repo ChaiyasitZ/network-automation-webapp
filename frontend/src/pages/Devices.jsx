@@ -70,6 +70,7 @@ function Devices() {
     username: '',
     password: '',
     enable_password: '',
+    allow_legacy_ssh: false,
     description: '',
     location: '',
     model: '',
@@ -253,6 +254,7 @@ function Devices() {
       username: device.username,
       password: '', // Don't populate password for security
       enable_password: '', // Don't populate enable password for security
+      allow_legacy_ssh: Boolean(device.allow_legacy_ssh),
       description: device.description || '',
       location: device.location || '',
       model: device.model || '',
@@ -333,6 +335,7 @@ function Devices() {
       username: '',
       password: '',
       enable_password: '',
+      allow_legacy_ssh: false,
       description: '',
       location: '',
       model: '',

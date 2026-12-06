@@ -317,6 +317,28 @@ const DeviceFormModal = memo(function DeviceFormModal({
                   <option value="maintenance">Maintenance</option>
                 </select>
               </div>
+
+              <div className="p-3 rounded-xl bg-gray-50 dark:bg-gray-900/50 border border-gray-200 dark:border-gray-700">
+                <label className="flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    id="device-allow-legacy-ssh"
+                    type="checkbox"
+                    className="mt-0.5 rounded border-gray-300 dark:border-gray-600 text-amber-600 focus:ring-amber-500"
+                    checked={Boolean(formData.allow_legacy_ssh)}
+                    onChange={(e) =>
+                      setFormData({ ...formData, allow_legacy_ssh: e.target.checked })
+                    }
+                  />
+                  <div>
+                    <span className={`block ${formStyles.labelSize} font-medium text-gray-800 dark:text-gray-200`}>
+                      Allow Legacy SSH Algorithms
+                    </span>
+                    <span className="block text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                      Modern SSH ciphers/KEX are enforced by default. Enable only for legacy Cisco IOS hardware requiring 3DES/CBC, SHA-1/MD5, DH Group 1, or ssh-dss.
+                    </span>
+                  </div>
+                </label>
+              </div>
             </div>
 
             <div

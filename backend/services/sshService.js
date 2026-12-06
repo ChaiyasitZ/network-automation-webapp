@@ -1,6 +1,7 @@
 import { Client } from 'ssh2';
 import { redactCiscoSecrets } from '../utils/crypto.js';
 import { cleanBackupForRestore } from '../utils/configDiff.js';
+import { assertTargetDeviceIp } from '../utils/networkGuard.js';
 
 const PRIV_PROMPT_REGEX = /(?:^|\r?\n)[\w.-]+#\s*$/;
 const USER_PROMPT_REGEX = /(?:^|\r?\n)[\w.-]+>\s*$/;
@@ -55,20 +56,18 @@ export class SSHService {
   }
 
   /**
-   * Modern algorithms prioritized first; legacy Cisco IOS/NX-OS algorithms kept at the end
-   * as compatibility fallback for lab hardware.
+   * Modern SSH algorithms enforced by default.
+   * Legacy Cisco IOS/Catalyst algorithms (3des-cbc, hmac-md5, dh-group1-sha1, ssh-dss)
+   * are appended only when allowLegacy is explicitly enabled per device.
    */
-  getSSHAlgorithms() {
-    return {
+  getSSHAlgorithms({ allowLegacy = false } = {}) {
+    const modern = {
       kex: [
         'ecdh-sha2-nistp256',
         'ecdh-sha2-nistp384',
         'ecdh-sha2-nistp521',
         'diffie-hellman-group-exchange-sha256',
         'diffie-hellman-group14-sha256',
-        'diffie-hellman-group14-sha1',
-        'diffie-hellman-group-exchange-sha1',
-        'diffie-hellman-group1-sha1',
       ],
       cipher: [
         'aes256-gcm@openssh.com',
@@ -78,19 +77,8 @@ export class SSHService {
         'aes256-ctr',
         'aes192-ctr',
         'aes128-ctr',
-        'aes256-cbc',
-        'aes192-cbc',
-        'aes128-cbc',
-        '3des-cbc',
       ],
-      hmac: [
-        'hmac-sha2-256',
-        'hmac-sha2-512',
-        'hmac-sha1',
-        'hmac-sha1-96',
-        'hmac-md5',
-        'hmac-md5-96',
-      ],
+      hmac: ['hmac-sha2-256', 'hmac-sha2-512'],
       serverHostKey: [
         'ssh-ed25519',
         'ecdsa-sha2-nistp256',
@@ -98,15 +86,32 @@ export class SSHService {
         'ecdsa-sha2-nistp521',
         'rsa-sha2-512',
         'rsa-sha2-256',
-        'ssh-rsa',
-        'ssh-dss',
       ],
+    };
+
+    if (!allowLegacy) {
+      return modern;
+    }
+
+    return {
+      kex: [
+        ...modern.kex,
+        'diffie-hellman-group14-sha1',
+        'diffie-hellman-group-exchange-sha1',
+        'diffie-hellman-group1-sha1',
+      ],
+      cipher: [...modern.cipher, 'aes256-cbc', 'aes192-cbc', 'aes128-cbc', '3des-cbc'],
+      hmac: [...modern.hmac, 'hmac-sha1', 'hmac-sha1-96', 'hmac-md5', 'hmac-md5-96'],
+      serverHostKey: [...modern.serverHostKey, 'ssh-rsa', 'ssh-dss'],
     };
   }
 
   async connect(deviceConfig) {
-    const { id, _id, ip_address, ssh_port, username, password } = deviceConfig;
+    const { id, _id, ip_address, ssh_port, username, password, allow_legacy_ssh } = deviceConfig;
     const deviceId = id || _id;
+
+    // SSRF defense-in-depth: validate IP right before opening any TCP/SSH socket
+    assertTargetDeviceIp(ip_address);
 
     this.disconnect(deviceId);
     console.log(`🔍 Connecting SSH to ${ip_address}:${ssh_port || 22}...`);
@@ -172,7 +177,7 @@ export class SSHService {
         keepaliveInterval: 15000,
         keepaliveCountMax: 5,
         hostVerifier: () => true,
-        algorithms: this.getSSHAlgorithms(),
+        algorithms: this.getSSHAlgorithms({ allowLegacy: Boolean(allow_legacy_ssh) }),
         debug: process.env.SSH_DEBUG === 'true',
       });
     });
@@ -1346,6 +1351,9 @@ export class SSHService {
     }
 
     try {
+      // SSRF defense-in-depth: block disallowed target IPs before opening socket
+      assertTargetDeviceIp(deviceConfig.ip_address);
+
       console.log(`🔍 Testing SSH connection to ${deviceConfig.ip_address}`);
 
       const conn = new Client();
@@ -1418,12 +1426,18 @@ export class SSHService {
           let troubleshootingMessage = `Connection failed: ${err.message}`;
           let suggestions = [];
 
-          if (err.message.includes('no matching key exchange algorithm')) {
-            troubleshootingMessage = 'No compatible key exchange algorithms found';
+          if (
+            err.message.includes('no matching key exchange algorithm') ||
+            err.message.includes('no matching client->server cipher') ||
+            err.message.includes('no matching host key')
+          ) {
+            troubleshootingMessage = 'No compatible SSH algorithms negotiated';
             suggestions = [
-              'Device may be using very old SSH algorithms',
+              'Device may be using legacy SSH algorithms',
+              ...(!deviceConfig.allow_legacy_ssh
+                ? ['Enable "Allow Legacy SSH Algorithms" in Edit Device for legacy Cisco IOS hardware']
+                : []),
               'Try: "ip ssh version 2" on the device',
-              'Check if device supports DH Group 1 or 14',
             ];
           } else if (err.message.includes('Authentication failed')) {
             troubleshootingMessage = 'SSH authentication failed';
@@ -1451,7 +1465,9 @@ export class SSHService {
           authTimeout: 10000,
           tryKeyboard: true,
           hostVerifier: () => true,
-          algorithms: this.getSSHAlgorithms(),
+          algorithms: this.getSSHAlgorithms({
+            allowLegacy: Boolean(deviceConfig.allow_legacy_ssh),
+          }),
         });
       });
     } catch (error) {

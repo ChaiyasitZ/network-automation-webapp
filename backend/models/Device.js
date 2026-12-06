@@ -43,6 +43,7 @@ export function formatDevice(row) {
     username: row.username,
     password: decryptSecret(row.password),
     enable_password: row.enable_password ? decryptSecret(row.enable_password) : undefined,
+    allow_legacy_ssh: Boolean(row.allow_legacy_ssh),
     description: row.description ?? '',
     location: row.location ?? '',
     model: row.model ?? '',
@@ -348,6 +349,7 @@ export async function create(data) {
     username: data.username,
     password: encryptSecret(data.password),
     enable_password: data.enable_password ? encryptSecret(data.enable_password) : null,
+    allow_legacy_ssh: Boolean(data.allow_legacy_ssh),
     description: data.description ?? null,
     location: data.location ?? null,
     model: data.model ?? null,
@@ -362,12 +364,18 @@ export async function create(data) {
     .select('*')
     .single();
 
-  if (error && isMissingWorkspaceColumnError(error)) {
-    warnMissingWorkspaceOnce();
-    const { workspace_id: _ws, ...legacyPayload } = payload;
+  if (error && (isMissingWorkspaceColumnError(error) || error.message?.includes('allow_legacy_ssh'))) {
+    let fallbackPayload = { ...payload };
+    if (isMissingWorkspaceColumnError(error)) {
+      warnMissingWorkspaceOnce();
+      delete fallbackPayload.workspace_id;
+    }
+    if (error.message?.includes('allow_legacy_ssh') || error.code === 'PGRST204' || error.code === '42703') {
+      delete fallbackPayload.allow_legacy_ssh;
+    }
     ({ data: created, error } = await supabase
       .from('devices')
-      .insert(legacyPayload)
+      .insert(fallbackPayload)
       .select('*')
       .single());
   }
@@ -386,6 +394,7 @@ function buildDeviceUpdates(updates) {
     'username',
     'password',
     'enable_password',
+    'allow_legacy_ssh',
     'description',
     'location',
     'model',
@@ -406,6 +415,8 @@ function buildDeviceUpdates(updates) {
         dbUpdates.enable_password = updates.enable_password
           ? encryptSecret(updates.enable_password)
           : null;
+      } else if (field === 'allow_legacy_ssh') {
+        dbUpdates.allow_legacy_ssh = Boolean(updates.allow_legacy_ssh);
       } else {
         dbUpdates[field] = updates[field];
       }
@@ -434,14 +445,23 @@ export async function updateByIdAndWorkspace(id, workspaceId = 'default', update
     .select('*')
     .maybeSingle();
 
-  if (error && isMissingWorkspaceColumnError(error)) {
-    warnMissingWorkspaceOnce();
-    ({ data, error } = await supabase
-      .from('devices')
-      .update(dbUpdates)
-      .eq('id', id)
-      .select('*')
-      .maybeSingle());
+  if (
+    error &&
+    (isMissingWorkspaceColumnError(error) || error.message?.includes('allow_legacy_ssh'))
+  ) {
+    const safeUpdates = { ...dbUpdates };
+    const missingWs = isMissingWorkspaceColumnError(error);
+    if (missingWs) warnMissingWorkspaceOnce();
+    if (
+      error.message?.includes('allow_legacy_ssh') ||
+      error.code === 'PGRST204' ||
+      error.code === '42703'
+    ) {
+      delete safeUpdates.allow_legacy_ssh;
+    }
+    let query = supabase.from('devices').update(safeUpdates).eq('id', id);
+    if (!missingWs) query = query.eq('workspace_id', workspaceId);
+    ({ data, error } = await query.select('*').maybeSingle());
   }
 
   if (error) throw error;
