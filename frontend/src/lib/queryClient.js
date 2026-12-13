@@ -9,6 +9,7 @@ export const queryKeys = {
   auditLogs: (params = {}) => ['auditLogs', params],
   users: ['users'],
   templates: ['templates'],
+  jobs: (limit = 10) => ['jobs', limit],
 };
 
 export const queryClient = new QueryClient({

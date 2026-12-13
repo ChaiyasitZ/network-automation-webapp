@@ -155,6 +155,28 @@ export function useTemplatesQuery({ enabled = true } = {}) {
   });
 }
 
+export function useJobsQuery({ limit = 10, enabled = true, refetchInterval = 30_000 } = {}) {
+  return useQuery({
+    queryKey: queryKeys.jobs(limit),
+    queryFn: async () => {
+      try {
+        const response = await axios.get('/jobs', { params: { limit } });
+        return {
+          jobs: response.data?.jobs || [],
+          queue: response.data?.queue || null,
+        };
+      } catch {
+        return { jobs: [], queue: null };
+      }
+    },
+    staleTime: 10_000,
+    refetchInterval,
+    refetchIntervalInBackground: false,
+    retry: 0,
+    enabled,
+  });
+}
+
 export function useInvalidateNetworkQueries() {
   const qc = useQueryClient();
 

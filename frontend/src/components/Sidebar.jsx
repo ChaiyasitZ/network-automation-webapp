@@ -30,7 +30,13 @@ const baseNavigation = [
   { key: 'nav.auditLogs', href: '/audit-logs', icon: ShieldCheck },
 ];
 
-function Sidebar({ connectionStatus = { backend: 'checking', database: 'checking', version: null }, isCollapsed = false, onToggleCollapse, onOpenCommandPalette }) {
+function Sidebar({
+  connectionStatus = { backend: 'checking', database: 'checking', version: null },
+  isCollapsed = false,
+  onToggleCollapse,
+  onOpenCommandPalette,
+  hideDesktopUtilities = false,
+}) {
   const location = useLocation();
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const { isDark, toggleTheme } = useTheme();
@@ -184,8 +190,8 @@ function Sidebar({ connectionStatus = { backend: 'checking', database: 'checking
           {/* Mobile Header - spacing for fixed navbar */}
           <div className="lg:hidden h-4"></div>
 
-          {/* Desktop Quick Search / Command Palette Trigger */}
-          {onOpenCommandPalette && (
+          {/* Desktop Quick Search / Command Palette Trigger (hidden when TopOperationalBar owns it) */}
+          {onOpenCommandPalette && !hideDesktopUtilities && (
             <div className="hidden lg:block px-3 pt-3">
               <button
                 type="button"
@@ -247,7 +253,8 @@ function Sidebar({ connectionStatus = { backend: 'checking', database: 'checking
             })}
           </nav>
 
-          {/* Desktop Quick Language + System Status */}
+          {/* Desktop Quick Language + System Status (hidden when TopOperationalBar owns it) */}
+          {!hideDesktopUtilities && (
           <div
             className={`hidden lg:flex items-center ${isCollapsed ? 'justify-center px-2 py-2' : 'justify-between px-4 py-2.5'} border-t border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400`}
             title={`Backend: ${connectionStatus.backend} | Database: ${connectionStatus.database}`}
@@ -280,6 +287,7 @@ function Sidebar({ connectionStatus = { backend: 'checking', database: 'checking
               </div>
             )}
           </div>
+          )}
 
           {/* User Menu */}
           <div className={`p-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 ${isCollapsed ? 'flex flex-col items-center' : ''}`}>

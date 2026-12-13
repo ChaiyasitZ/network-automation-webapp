@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Dialog, DialogBackdrop, DialogPanel, DialogTitle } from '@headlessui/react';
 import axios from 'axios';
 import toast from 'react-hot-toast';
@@ -20,7 +21,7 @@ import Pagination from '../components/Pagination';
 import ConfirmationModal from '../components/ConfirmationModal';
 import VirtualizedCodeViewer from '../components/VirtualizedCodeViewer';
 import PostCheckReportPanel from '../components/configurations/PostCheckReportPanel';
-import { PageHeader, StatusBadge } from '../components/ui';
+import { PageHeader, StatusBadge, ActionMenu } from '../components/ui';
 import { useResponsive } from '../hooks/useResponsive';
 import { useConfirmation } from '../hooks/useConfirmation';
 
@@ -40,8 +41,11 @@ function ConfigurationHistory() {
   const canRollbackConfig = can('configs:rollback');
   const [approvingId, setApprovingId] = useState(null);
 
+  const [searchParams, setSearchParams] = useSearchParams();
   const [clearingAll, setClearingAll] = useState(false);
-  const [filter, setFilter] = useState('all');
+  const [filter, setFilter] = useState(() =>
+    searchParams.get('approval') === 'pending' ? 'pending_approval' : 'all'
+  );
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(defaultItemsPerPage);
   const [selectedConfig, setSelectedConfig] = useState(null);
@@ -51,12 +55,24 @@ function ConfigurationHistory() {
   const [rollbackReason, setRollbackReason] = useState('');
   const [isRollingBack, setIsRollingBack] = useState(false);
 
-  const historyQuery = useConfigurationHistoryQuery({ filter });
+  const urlApprovalParam = searchParams.get('approval');
+  useEffect(() => {
+    if (urlApprovalParam === 'pending') {
+      setFilter('pending_approval');
+    }
+  }, [urlApprovalParam]);
+
+  const apiFilter = filter === 'pending_approval' ? 'generated' : filter;
+  const historyQuery = useConfigurationHistoryQuery({ filter: apiFilter });
   const loading = historyQuery.isFetching;
   const initialLoad = historyQuery.isLoading;
 
   const groupedConfigurations = useMemo(() => {
-    const configs = historyQuery.data?.configurations || [];
+    const rawConfigs = historyQuery.data?.configurations || [];
+    const configs =
+      filter === 'pending_approval'
+        ? rawConfigs.filter((c) => c.approval_status === 'pending')
+        : rawConfigs;
     const toMs = (val) => {
       if (typeof val === 'number') return val;
       if (!val) return 0;
@@ -64,7 +80,7 @@ function ConfigurationHistory() {
       return Number.isNaN(parsed) ? 0 : parsed;
     };
     return [...configs].sort((a, b) => toMs(b.created_at) - toMs(a.created_at));
-  }, [historyQuery.data]);
+  }, [filter, historyQuery.data]);
 
   // Reset page when filter changes
   useEffect(() => {
@@ -249,31 +265,6 @@ function ConfigurationHistory() {
         iconColor="blue"
         actions={
           <>
-            {canDeleteConfig && (
-              <button
-                type="button"
-                onClick={handleClearAll}
-                disabled={clearingAll || groupedConfigurations.length === 0}
-                className="btn btn-danger btn-md"
-                title={
-                  groupedConfigurations.length === 0
-                    ? 'No configurations to clear'
-                    : `Clear ${filter === 'all' ? 'all configurations' : `all ${filter} configurations`}`
-                }
-              >
-                {clearingAll ? (
-                  <>
-                    <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white mr-2"></div>
-                    Clearing...
-                  </>
-                ) : (
-                  <>
-                    <Trash2Icon className="h-4 w-4 mr-2" />
-                    {t('history.clearAll')} ({groupedConfigurations.length})
-                  </>
-                )}
-              </button>
-            )}
             <button
               type="button"
               onClick={() => historyQuery.refetch()}
@@ -283,6 +274,24 @@ function ConfigurationHistory() {
               <RefreshCwIcon className={`h-4 w-4 mr-2 ${loading ? 'animate-spin' : ''}`} />
               {loading ? t('common.refreshing') : t('common.refresh')}
             </button>
+            {canDeleteConfig && (
+              <ActionMenu
+                size="md"
+                label={t('actions.moreActions')}
+                items={[
+                  {
+                    key: 'clear-all',
+                    label: clearingAll
+                      ? 'Clearing...'
+                      : t('actions.clearFiltered', { count: groupedConfigurations.length }),
+                    icon: Trash2Icon,
+                    onClick: handleClearAll,
+                    variant: 'danger',
+                    disabled: clearingAll || groupedConfigurations.length === 0,
+                  },
+                ]}
+              />
+            )}
           </>
         }
       />
@@ -299,27 +308,34 @@ function ConfigurationHistory() {
             {/* Filter Buttons */}
             <div className="flex flex-wrap items-center gap-2">
               {[
-                { key: 'all', label: t('common.all'), count: groupedConfigurations.length },
-                { key: 'generated', label: t('history.generated'), count: groupedConfigurations.filter(c => c.status === 'generated').length },
-                { key: 'deployed', label: t('history.deployed'), count: groupedConfigurations.filter(c => c.status === 'deployed').length },
-                { key: 'rolled_back', label: t('history.rolledBack'), count: groupedConfigurations.filter(c => c.status === 'rolled_back').length },
-                { key: 'failed', label: t('history.failed'), count: groupedConfigurations.filter(c => c.status === 'failed').length }
+                { key: 'all', label: t('common.all'), count: filter === 'all' ? groupedConfigurations.length : null },
+                { key: 'pending_approval', label: t('history.pendingApproval'), count: filter === 'pending_approval' ? groupedConfigurations.length : groupedConfigurations.filter(c => c.approval_status === 'pending').length },
+                { key: 'generated', label: t('history.generated'), count: filter === 'generated' ? groupedConfigurations.length : groupedConfigurations.filter(c => c.status === 'generated').length },
+                { key: 'deployed', label: t('history.deployed'), count: filter === 'deployed' ? groupedConfigurations.length : groupedConfigurations.filter(c => c.status === 'deployed').length },
+                { key: 'rolled_back', label: t('history.rolledBack'), count: filter === 'rolled_back' ? groupedConfigurations.length : groupedConfigurations.filter(c => c.status === 'rolled_back').length },
+                { key: 'failed', label: t('history.failed'), count: filter === 'failed' ? groupedConfigurations.length : groupedConfigurations.filter(c => c.status === 'failed').length }
               ].map((filterOption) => (
                 <button
                   key={filterOption.key}
-                  onClick={() => setFilter(filterOption.key)}
-                  className={`px-3 py-2 text-sm font-medium rounded-md transition-colors ${
+                  type="button"
+                  onClick={() => {
+                    setFilter(filterOption.key);
+                    if (searchParams.has('approval')) {
+                      setSearchParams({}, { replace: true });
+                    }
+                  }}
+                  className={`px-3 py-1.5 text-sm font-medium rounded-lg transition-colors ${
                     filter === filterOption.key
                       ? 'bg-blue-600 text-white shadow-sm'
-                      : 'bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                   }`}
                 >
                   {filterOption.label}
                   {filterOption.count > 0 && (
-                    <span className={`ml-1 px-1.5 py-0.5 text-xs rounded-full ${
+                    <span className={`ml-1.5 px-1.5 py-0.5 text-xs rounded-full tabular-nums ${
                       filter === filterOption.key
                         ? 'bg-blue-500 text-white'
-                        : 'bg-gray-200 dark:bg-gray-600 text-gray-600 dark:text-gray-300'
+                        : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
                     }`}>
                       {filterOption.count}
                     </span>
@@ -402,13 +418,13 @@ function ConfigurationHistory() {
                   </div>
                 </div>
                 
-                {/* Row 2: Metadata & Actions */}
-                <div className="flex items-center justify-between pt-2 border-t border-gray-100 dark:border-gray-700">
-                  <div className="flex items-center gap-3 text-xs text-gray-500 dark:text-gray-400">
+                {/* Row 2: Metadata & Calm Actions */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                     <span>Created: {formatDate(item.created_at)}</span>
                     {item.deployed_at && <span>Deployed: {formatDate(item.deployed_at)}</span>}
                     {item.rolled_back_at && (
-                      <span className="text-yellow-600 dark:text-yellow-400">Rolled back: {formatDate(item.rolled_back_at)}</span>
+                      <span className="text-amber-600 dark:text-amber-400">Rolled back: {formatDate(item.rolled_back_at)}</span>
                     )}
                   </div>
                   <div className="flex items-center gap-2">
@@ -419,44 +435,57 @@ function ConfigurationHistory() {
                           disabled={approvingId === item.id}
                           onClick={() => handleApprovalDecision(item, 'approve')}
                           className="btn btn-success btn-sm"
-                          title="Approve change"
+                          title={t('actions.approve')}
                         >
-                          Approve
+                          {t('actions.approve')}
                         </button>
                         <button
                           type="button"
                           disabled={approvingId === item.id}
                           onClick={() => handleApprovalDecision(item, 'reject')}
                           className="btn btn-outline-danger btn-sm"
-                          title="Reject change"
+                          title={t('actions.reject')}
                         >
-                          Reject
+                          {t('actions.reject')}
                         </button>
                       </>
                     )}
-                    {canRollbackConfig && item.status === 'deployed' && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setRollbackTarget(item);
-                          setRollbackReason('');
-                          setShowRollbackModal(true);
-                        }}
-                        className="btn btn-warning btn-sm"
-                        title="Rollback to this configuration"
-                        aria-label="Rollback configuration"
-                      >
-                        <RotateCcwIcon className="h-4 w-4" />
-                      </button>
-                    )}
-                    <button onClick={() => viewDetails(item)} className="btn btn-secondary btn-sm" title="View Details" aria-label="View configuration details">
-                      <EyeIcon className="h-4 w-4" />
+                    <button
+                      type="button"
+                      onClick={() => viewDetails(item)}
+                      className="btn btn-secondary btn-sm"
+                      title={t('actions.viewDetails')}
+                      aria-label="View configuration details"
+                    >
+                      <EyeIcon className="h-3.5 w-3.5 mr-1.5" />
+                      {t('actions.viewDetails')}
                     </button>
-                    {canDeleteConfig && (
-                      <button onClick={() => deleteConfiguration(item.id)} className="btn btn-danger btn-sm" title="Delete" aria-label="Delete configuration">
-                        <TrashIcon className="h-4 w-4" />
-                      </button>
-                    )}
+                    <ActionMenu
+                      label={`${t('actions.moreActions')} - ${item.device_name}`}
+                      items={[
+                        {
+                          key: 'rollback',
+                          label: t('actions.rollbackConfig'),
+                          icon: RotateCcwIcon,
+                          variant: 'warning',
+                          hidden: !(canRollbackConfig && item.status === 'deployed'),
+                          onClick: () => {
+                            setRollbackTarget(item);
+                            setRollbackReason('');
+                            setShowRollbackModal(true);
+                          },
+                        },
+                        {
+                          key: 'delete',
+                          label: t('actions.deleteConfig'),
+                          icon: TrashIcon,
+                          variant: 'danger',
+                          dividerBefore: canRollbackConfig && item.status === 'deployed',
+                          hidden: !canDeleteConfig,
+                          onClick: () => deleteConfiguration(item.id),
+                        },
+                      ]}
+                    />
                   </div>
                 </div>
                 

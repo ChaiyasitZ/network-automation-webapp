@@ -5,11 +5,12 @@ import axios from 'axios';
 
 // Components
 import Sidebar from './components/Sidebar';
+import TopOperationalBar from './components/TopOperationalBar';
 import ErrorBoundary from './components/ErrorBoundary';
 import ProtectedRoute from './components/ProtectedRoute';
 import PageLoader from './components/PageLoader';
 import CommandPalette from './components/CommandPalette';
-import { useHealthStatusQuery } from './hooks/useApiQueries';
+import { useHealthStatusQuery, useInvalidateNetworkQueries } from './hooks/useApiQueries';
 
 // Context
 import { AuthProvider, useAuth } from './context/AuthContext';
@@ -27,6 +28,7 @@ const BackupManagement = lazy(() => import('./pages/BackupManagement'));
 const AuditLogs = lazy(() => import('./pages/AuditLogs'));
 const UserManagement = lazy(() => import('./pages/UserManagement'));
 const NotFound = lazy(() => import('./pages/NotFound'));
+const BatchDeployDrawer = lazy(() => import('./components/jobs/BatchDeployDrawer'));
 
 import './App.css';
 
@@ -47,6 +49,26 @@ function AuthenticatedLayout({
 }) {
   const location = useLocation();
   const { can } = useAuth();
+  const { invalidateConfigurations, invalidateAuditLogs } = useInvalidateNetworkQueries();
+  const [inspectedJob, setInspectedJob] = useState(null);
+  const [inspectedQueueBackend, setInspectedQueueBackend] = useState(null);
+
+  const handleInspectJob = useCallback((job, queueBackend = null) => {
+    setInspectedJob(job);
+    setInspectedQueueBackend(queueBackend);
+  }, []);
+
+  const handleCloseJobDrawer = useCallback(() => {
+    setInspectedJob(null);
+  }, []);
+
+  const handleJobUpdate = useCallback((updatedJob) => {
+    setInspectedJob(updatedJob);
+    if (['completed', 'halted', 'failed', 'cancelled'].includes(updatedJob?.status)) {
+      invalidateConfigurations();
+      invalidateAuditLogs();
+    }
+  }, [invalidateAuditLogs, invalidateConfigurations]);
 
   return (
     <div className="flex min-h-screen bg-slate-50 dark:bg-slate-950 w-full transition-colors duration-200">
@@ -55,11 +77,18 @@ function AuthenticatedLayout({
         isCollapsed={sidebarCollapsed}
         onToggleCollapse={onToggleSidebar}
         onOpenCommandPalette={onOpenCommandPalette}
+        hideDesktopUtilities
       />
       
-      {/* Main content area */}
-      <div className="flex-1 lg:ml-0 min-w-0">
-        <main className="pt-20 lg:pt-6 pb-8 px-4 sm:px-6 lg:px-8 overflow-x-hidden">
+      {/* Main content area with unified TopOperationalBar */}
+      <div className="flex-1 flex flex-col lg:ml-0 min-w-0">
+        <TopOperationalBar
+          connectionStatus={connectionStatus}
+          onOpenCommandPalette={onOpenCommandPalette}
+          onInspectJob={handleInspectJob}
+        />
+
+        <main className="flex-1 pt-20 lg:pt-6 pb-8 px-4 sm:px-6 lg:px-8 overflow-x-hidden">
           <div key={location.pathname} className="max-w-7xl mx-auto w-full animate-page-enter">
             <Suspense fallback={<PageLoader />}>
               <Outlet />
@@ -75,6 +104,18 @@ function AuthenticatedLayout({
         onToggleSidebar={onToggleSidebar}
         canManageUsers={can('users:manage')}
       />
+
+      {inspectedJob && (
+        <Suspense fallback={null}>
+          <BatchDeployDrawer
+            isOpen={Boolean(inspectedJob)}
+            onClose={handleCloseJobDrawer}
+            initialJob={inspectedJob}
+            queueBackend={inspectedQueueBackend}
+            onJobUpdate={handleJobUpdate}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

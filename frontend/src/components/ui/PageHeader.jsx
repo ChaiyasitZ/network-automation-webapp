@@ -15,7 +15,7 @@ const PageHeader = memo(function PageHeader({
   icon: Icon,
   iconColor = 'blue',
   actions = null,
-  showZoom = true,
+  showZoom = false,
 }) {
   const iconStyle = ICON_COLOR_MAP[iconColor] || ICON_COLOR_MAP.blue;
 
