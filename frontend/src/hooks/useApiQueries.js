@@ -143,6 +143,18 @@ export function useWorkspaceUsersQuery({ enabled = true } = {}) {
   });
 }
 
+export function useTemplatesQuery({ enabled = true } = {}) {
+  return useQuery({
+    queryKey: queryKeys.templates,
+    queryFn: async () => {
+      const response = await axios.get('/templates');
+      return response.data?.templates || [];
+    },
+    staleTime: 5 * 60_000,
+    enabled,
+  });
+}
+
 export function useInvalidateNetworkQueries() {
   const qc = useQueryClient();
 

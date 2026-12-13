@@ -8,6 +8,7 @@ export const queryKeys = {
   backups: (params = {}) => ['backups', params],
   auditLogs: (params = {}) => ['auditLogs', params],
   users: ['users'],
+  templates: ['templates'],
 };
 
 export const queryClient = new QueryClient({

@@ -18,10 +18,49 @@ function warnMissingM1Once() {
   }
 }
 
+const TIMESTAMP_FIELDS = ['created_at', 'updated_at', 'deployed_at', 'rolled_back_at'];
+
 function toNullableNumber(value) {
-  if (value === null || value === undefined) return null;
+  if (value === null || value === undefined || value === '') return null;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (value instanceof Date) return Number.isFinite(value.getTime()) ? value.getTime() : null;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const num = Number(trimmed);
+      return Number.isNaN(num) ? null : num;
+    }
+    const parsed = Date.parse(trimmed);
+    return Number.isNaN(parsed) ? null : parsed;
+  }
   const num = Number(value);
   return Number.isNaN(num) ? null : num;
+}
+
+function toIsoTimestamp(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const ms = toNullableNumber(value);
+  if (ms === null) return null;
+  return new Date(ms).toISOString();
+}
+
+function formatTimestampsPayload(payload, { mode = 'iso' } = {}) {
+  const copy = { ...payload };
+  for (const field of TIMESTAMP_FIELDS) {
+    if (copy[field] !== undefined && copy[field] !== null) {
+      copy[field] = mode === 'bigint' ? toNullableNumber(copy[field]) : toIsoTimestamp(copy[field]);
+    }
+  }
+  return copy;
+}
+
+function isTimestampTypeMismatchError(error) {
+  if (!error) return false;
+  return (
+    error.code === '22P02' ||
+    error.code === '42804' ||
+    /invalid input syntax for type (?:bigint|timestamp)/i.test(error.message || '')
+  );
 }
 
 export function formatConfig(row) {
@@ -60,6 +99,7 @@ export function formatConfig(row) {
     restored_from_config: row.restored_from_config ?? null,
     pre_change_backup_id: row.pre_change_backup_id ?? null,
     rollback_checkpoint: row.rollback_checkpoint ?? null,
+    post_check_report: row.post_check_report ?? null,
     validated_before_deploy: Boolean(row.validated_before_deploy),
     deployment_time: row.deployment_time ?? null,
   };
@@ -87,16 +127,17 @@ export async function create(data) {
     error_message: data.error_message ?? null,
     user_rating: data.user_rating ?? null,
     feedback_text: data.feedback_text ?? null,
-    created_at: data.created_at ?? now,
-    updated_at: data.updated_at ?? now,
-    deployed_at: data.deployed_at ?? null,
-    rolled_back_at: data.rolled_back_at ?? null,
+    created_at: toIsoTimestamp(data.created_at ?? now),
+    updated_at: toIsoTimestamp(data.updated_at ?? now),
+    deployed_at: toIsoTimestamp(data.deployed_at),
+    rolled_back_at: toIsoTimestamp(data.rolled_back_at),
     rolled_back_by: data.rolled_back_by ?? null,
     rollback_reason: data.rollback_reason ?? null,
     restored_from: data.restored_from ?? null,
     restored_from_config: data.restored_from_config ?? null,
     pre_change_backup_id: data.pre_change_backup_id ?? null,
     rollback_checkpoint: data.rollback_checkpoint ?? null,
+    post_check_report: data.post_check_report ?? null,
     validated_before_deploy: Boolean(data.validated_before_deploy),
     deployment_time: data.deployment_time ?? null,
   };
@@ -115,6 +156,7 @@ export async function create(data) {
       'approved_by',
       'approved_at',
       'approval_note',
+      'post_check_report',
     ])
   ) {
     warnMissingM1Once();
@@ -124,6 +166,7 @@ export async function create(data) {
       approved_by: _ab,
       approved_at: _aa,
       approval_note: _an,
+      post_check_report: _pcr,
       ...withoutM1
     } = payload;
     payload = withoutM1;
@@ -142,6 +185,15 @@ export async function create(data) {
     ({ data: created, error } = await supabase
       .from('configuration_histories')
       .insert(legacyPayload)
+      .select('*')
+      .single());
+  }
+
+  if (error && isTimestampTypeMismatchError(error)) {
+    payload = formatTimestampsPayload(payload, { mode: 'bigint' });
+    ({ data: created, error } = await supabase
+      .from('configuration_histories')
+      .insert(payload)
       .select('*')
       .single());
   }
@@ -389,18 +441,35 @@ export async function findStatsByDeviceIds(deviceIds) {
 export async function findAnalyticsSinceByWorkspace(workspaceId = 'default', dateThreshold) {
   if (!workspaceId) return [];
   const supabase = getSupabaseClient();
+  const isoThreshold = toIsoTimestamp(dateThreshold) || new Date(0).toISOString();
+  const numThreshold = toNullableNumber(dateThreshold) || 0;
+
   let { data, error } = await supabase
     .from('configuration_histories')
     .select('device_id, status, execution_time')
     .eq('workspace_id', workspaceId)
-    .gte('created_at', Number(dateThreshold));
+    .gte('created_at', isoThreshold);
+
+  if (error && isTimestampTypeMismatchError(error)) {
+    ({ data, error } = await supabase
+      .from('configuration_histories')
+      .select('device_id, status, execution_time')
+      .eq('workspace_id', workspaceId)
+      .gte('created_at', numThreshold));
+  }
 
   if (error && isMissingColumnError(error, ['workspace_id'])) {
     warnMissingM1Once();
     ({ data, error } = await supabase
       .from('configuration_histories')
       .select('device_id, status, execution_time')
-      .gte('created_at', Number(dateThreshold)));
+      .gte('created_at', isoThreshold));
+    if (error && isTimestampTypeMismatchError(error)) {
+      ({ data, error } = await supabase
+        .from('configuration_histories')
+        .select('device_id, status, execution_time')
+        .gte('created_at', numThreshold));
+    }
   }
 
   if (error) throw error;
@@ -410,11 +479,22 @@ export async function findAnalyticsSinceByWorkspace(workspaceId = 'default', dat
 export async function findAnalyticsSince(userId, dateThreshold) {
   if (!isValidUuid(userId)) return [];
   const supabase = getSupabaseClient();
-  const { data, error } = await supabase
+  const isoThreshold = toIsoTimestamp(dateThreshold) || new Date(0).toISOString();
+  const numThreshold = toNullableNumber(dateThreshold) || 0;
+
+  let { data, error } = await supabase
     .from('configuration_histories')
     .select('device_id, status, execution_time')
     .eq('user_id', userId)
-    .gte('created_at', Number(dateThreshold));
+    .gte('created_at', isoThreshold);
+
+  if (error && isTimestampTypeMismatchError(error)) {
+    ({ data, error } = await supabase
+      .from('configuration_histories')
+      .select('device_id, status, execution_time')
+      .eq('user_id', userId)
+      .gte('created_at', numThreshold));
+  }
 
   if (error) throw error;
   return data || [];
@@ -432,7 +512,10 @@ function encryptHistoryFields(updates) {
 export async function updateById(id, updates) {
   if (!isValidUuid(id)) return null;
   const supabase = getSupabaseClient();
-  let payload = { ...encryptHistoryFields(updates), updated_at: Date.now() };
+  let payload = formatTimestampsPayload(
+    { ...encryptHistoryFields(updates), updated_at: Date.now() },
+    { mode: 'iso' }
+  );
 
   let { data, error } = await supabase
     .from('configuration_histories')
@@ -449,6 +532,7 @@ export async function updateById(id, updates) {
       'approved_at',
       'approval_note',
       'workspace_id',
+      'post_check_report',
     ])
   ) {
     warnMissingM1Once();
@@ -458,6 +542,7 @@ export async function updateById(id, updates) {
       approved_by: _ab,
       approved_at: _aa,
       approval_note: _an,
+      post_check_report: _pcr,
       ...withoutM1
     } = payload;
     payload = withoutM1;
@@ -482,6 +567,16 @@ export async function updateById(id, updates) {
       .maybeSingle());
   }
 
+  if (error && isTimestampTypeMismatchError(error)) {
+    payload = formatTimestampsPayload(payload, { mode: 'bigint' });
+    ({ data, error } = await supabase
+      .from('configuration_histories')
+      .update(payload)
+      .eq('id', id)
+      .select('*')
+      .maybeSingle());
+  }
+
   if (error) throw error;
   return formatConfig(data);
 }
@@ -489,7 +584,10 @@ export async function updateById(id, updates) {
 export async function updateByIdAndWorkspace(id, workspaceId = 'default', updates) {
   if (!isValidUuid(id) || !workspaceId) return null;
   const supabase = getSupabaseClient();
-  const payload = { ...encryptHistoryFields(updates), updated_at: Date.now() };
+  let payload = formatTimestampsPayload(
+    { ...encryptHistoryFields(updates), updated_at: Date.now() },
+    { mode: 'iso' }
+  );
 
   let { data, error } = await supabase
     .from('configuration_histories')
@@ -499,8 +597,20 @@ export async function updateByIdAndWorkspace(id, workspaceId = 'default', update
     .select('*')
     .maybeSingle();
 
-  if (error && isMissingColumnError(error, ['workspace_id'])) {
+  if (error && isMissingColumnError(error, ['workspace_id', 'post_check_report'])) {
     warnMissingM1Once();
+    const { workspace_id: _ws, post_check_report: _pcr, ...fallbackPayload } = payload;
+    payload = fallbackPayload;
+    ({ data, error } = await supabase
+      .from('configuration_histories')
+      .update(payload)
+      .eq('id', id)
+      .select('*')
+      .maybeSingle());
+  }
+
+  if (error && isTimestampTypeMismatchError(error)) {
+    payload = formatTimestampsPayload(payload, { mode: 'bigint' });
     ({ data, error } = await supabase
       .from('configuration_histories')
       .update(payload)

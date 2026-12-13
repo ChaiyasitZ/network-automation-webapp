@@ -15,6 +15,7 @@ process.env.GEMINI_FALLBACK_MODEL = process.env.GEMINI_FALLBACK_MODEL || 'gemini
 process.env.DEVICE_ENCRYPTION_KEY =
   process.env.DEVICE_ENCRYPTION_KEY ||
   '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+process.env.ALLOWED_DEVICE_CIDRS = '';
 
 // Global test timeout
 jest.setTimeout(30000);

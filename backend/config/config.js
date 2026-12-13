@@ -93,6 +93,33 @@ export const config = {
         : nodeEnv !== 'test',
   },
 
+  // Redis & Async Automation Queue Configuration (Milestone 4)
+  redis: {
+    url: (process.env.REDIS_URL || '').trim(),
+    keyPrefix: process.env.REDIS_KEY_PREFIX || 'netauto:',
+  },
+
+  queue: {
+    workerConcurrency: Math.max(
+      1,
+      Math.min(100, parseInt(process.env.WORKER_CONCURRENCY || '10', 10) || 10)
+    ),
+    deviceLockTtlMs: Math.max(
+      5000,
+      parseInt(process.env.DEVICE_LOCK_TTL_MS || '120000', 10) || 120000
+    ),
+    backupCronSchedule: process.env.BACKUP_CRON_SCHEDULE || '0 2 * * *',
+    retentionCronSchedule: process.env.RETENTION_CRON_SCHEDULE || '30 3 * * *',
+    backupRetentionDays: Math.max(
+      1,
+      parseInt(process.env.BACKUP_RETENTION_DAYS || '90', 10) || 90
+    ),
+    enableScheduledJobs:
+      process.env.ENABLE_SCHEDULED_JOBS !== undefined
+        ? process.env.ENABLE_SCHEDULED_JOBS === 'true'
+        : nodeEnv !== 'test',
+  },
+
   // CORS Configuration
   cors: {
     origin: corsOrigins,

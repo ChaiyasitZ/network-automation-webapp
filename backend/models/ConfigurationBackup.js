@@ -295,6 +295,40 @@ export async function deleteById(id) {
   return data;
 }
 
+/**
+ * Delete expired auto/pre_change backups older than cutoffIso while strictly preserving
+ * restore points (`is_restore_point = true`) and manual backups.
+ */
+export async function deleteExpiredNonRestorePoints(cutoffIso, { workspaceId } = {}) {
+  const supabase = getSupabaseClient();
+  let query = supabase
+    .from('configuration_backups')
+    .delete()
+    .in('backup_type', ['auto', 'pre_change'])
+    .eq('is_restore_point', false)
+    .lt('created_at', cutoffIso);
+
+  if (workspaceId) {
+    query = query.eq('workspace_id', workspaceId);
+  }
+
+  let { data, error } = await query.select('id, device_id, backup_name, backup_type, created_at');
+
+  if (error && workspaceId && isMissingWorkspaceColumnError(error)) {
+    warnMissingWorkspaceOnce();
+    ({ data, error } = await supabase
+      .from('configuration_backups')
+      .delete()
+      .in('backup_type', ['auto', 'pre_change'])
+      .eq('is_restore_point', false)
+      .lt('created_at', cutoffIso)
+      .select('id, device_id, backup_name, backup_type, created_at'));
+  }
+
+  if (error) throw error;
+  return data || [];
+}
+
 export default {
   formatBackup,
   create,
@@ -304,4 +338,5 @@ export default {
   findDuplicateHash,
   updateById,
   deleteById,
+  deleteExpiredNonRestorePoints,
 };

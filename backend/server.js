@@ -4,6 +4,10 @@ import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import { config } from './config/config.js';
 import { checkSupabaseHealth } from './lib/supabase.js';
+import { checkRedisHealth, closeRedisConnections } from './lib/redis.js';
+import { closeAutomationQueue, getQueueMetrics } from './queues/automationQueue.js';
+import { startAutomationWorker, stopAutomationWorker } from './workers/automationWorker.js';
+import { registerScheduledJobs } from './queues/scheduledJobs.js';
 import sshService from './services/sshService.js';
 import { requestCorrelationMiddleware } from './utils/logger.js';
 import {
@@ -23,6 +27,8 @@ import backupsRouter from './routes/backups.js';
 import authRouter, { passport } from './routes/auth.js';
 import auditLogsRouter from './routes/auditLogs.js';
 import usersRouter from './routes/users.js';
+import templatesRouter from './routes/templates.js';
+import jobsRouter from './routes/jobs.js';
 
 const app = express();
 
@@ -60,6 +66,7 @@ app.use('/api/auth/refresh', authLimiter);
 app.use('/api/auth/exchange', authLimiter);
 app.use('/api/configurations/generate', llmLimiter);
 app.use('/api/configurations/generate-multi', llmLimiter);
+app.use('/api/templates/generate-ai', llmLimiter);
 app.post('/api/configurations/apply', sshActionLimiter);
 app.post('/api/configurations/apply-multi', sshActionLimiter);
 app.post('/api/backups', sshActionLimiter);
@@ -86,19 +93,25 @@ app.use(passport.initialize());
 
 // Health check endpoint
 app.get('/api/health', async (req, res) => {
-  const health = await checkSupabaseHealth();
+  const [health, redisHealth, queue] = await Promise.all([
+    checkSupabaseHealth(),
+    checkRedisHealth(),
+    getQueueMetrics(),
+  ]);
 
   if (health.ok) {
     return res.json({
       success: true,
       message: 'Server is healthy',
       timestamp: new Date().toISOString(),
-      version: '2.1.0',
+      version: '2.2.0',
       environment: config.server.nodeEnv,
       database: 'Supabase (PostgreSQL)',
       tablesReady: true,
       auditLogsReady: Boolean(health.auditLogsReady),
       m1Ready: Boolean(health.m1Ready),
+      redis: redisHealth,
+      queue,
     });
   }
 
@@ -110,6 +123,8 @@ app.get('/api/health', async (req, res) => {
     tablesReady: health.tablesReady,
     auditLogsReady: Boolean(health.auditLogsReady),
     m1Ready: Boolean(health.m1Ready),
+    redis: redisHealth,
+    queue,
     error: health.error,
   });
 });
@@ -121,6 +136,8 @@ app.use('/api/devices', devicesRouter);
 app.use('/api/configurations', configurationsRouter);
 app.use('/api/backups', backupsRouter);
 app.use('/api/audit-logs', auditLogsRouter);
+app.use('/api/templates', templatesRouter);
+app.use('/api/jobs', jobsRouter);
 
 // API index endpoint
 app.get('/api', (req, res) => {
@@ -138,9 +155,11 @@ app.get('/api', (req, res) => {
         description: 'Gemini AI configuration generation, dry-run diff, approval & SSH deployment',
       },
       backups: { url: '/api/backups', description: 'Configuration backups and restore via SSH' },
+      templates: { url: '/api/templates', description: 'Idempotent Cisco Golden Config Templates & Template-Guided AI' },
+      jobs: { url: '/api/jobs', description: 'Async batch deployments (Canary/Rolling/Parallel), SSE streaming & scheduled jobs' },
       auditLogs: { url: '/api/audit-logs', description: 'Append-only change & access audit trail' },
     },
-    protocols: ['SSH'],
+    protocols: ['SSH', 'RESTCONF'],
     features: [
       'Team Workspace RBAC (viewer / operator / approver / admin)',
       'Stateless HttpOnly Refresh Token Rotation',
@@ -169,9 +188,11 @@ app.get('/', (req, res) => {
       devices: '/api/devices',
       configurations: '/api/configurations',
       backups: '/api/backups',
+      templates: '/api/templates',
+      jobs: '/api/jobs',
       auditLogs: '/api/audit-logs',
     },
-    protocols: ['SSH'],
+    protocols: ['SSH', 'RESTCONF'],
     vendors: ['Cisco'],
   });
 });
@@ -201,6 +222,9 @@ app.use('*', (req, res) => {
 async function gracefulShutdown(signal) {
   console.log(`🛑 ${signal} received, shutting down gracefully`);
   try {
+    await stopAutomationWorker();
+    await closeAutomationQueue();
+    await closeRedisConnections();
     sshService.disconnectAll?.();
     sshService.shutdown?.();
     console.log('✅ Cleanup complete');
@@ -246,6 +270,13 @@ if (process.env.NODE_ENV !== 'test') {
       console.warn('👉 Run backend/supabase/schema.sql once in Supabase Dashboard -> SQL Editor.');
     } else {
       console.error('❌ Supabase connection check failed:', health.error);
+    }
+
+    if (process.env.DISABLE_INLINE_WORKER !== 'true') {
+      startAutomationWorker();
+      registerScheduledJobs().catch((err) => {
+        console.warn(`⚠️ Scheduled jobs registration skipped: ${err.message}`);
+      });
     }
 
     app.listen(PORT, () => {

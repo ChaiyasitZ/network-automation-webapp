@@ -67,6 +67,8 @@ function Devices() {
     layer: 'layer-2',
     ip_address: '',
     ssh_port: 22,
+    protocol: 'ssh',
+    api_port: 443,
     username: '',
     password: '',
     enable_password: '',
@@ -250,7 +252,9 @@ function Devices() {
       type: device.type,
       layer: device.type === 'switch' ? (device.layer || 'layer-2') : undefined,
       ip_address: device.ip_address,
-      ssh_port: device.ssh_port,
+      ssh_port: device.ssh_port ?? 22,
+      protocol: device.protocol || 'ssh',
+      api_port: device.api_port ?? 443,
       username: device.username,
       password: '', // Don't populate password for security
       enable_password: '', // Don't populate enable password for security
@@ -289,8 +293,9 @@ function Devices() {
 
   const handleTestConnection = useCallback(async (device) => {
     const deviceId = device.id || device._id;
+    const protoLabel = (device.protocol || 'ssh').toUpperCase();
     setTestingDevice(deviceId);
-    const toastId = toast.loading(`Testing SSH connection to ${device.name}...`);
+    const toastId = toast.loading(`Testing ${protoLabel} connection to ${device.name}...`);
     
     try {
       const response = await axios.post(`/devices/${deviceId}/test`);
@@ -300,18 +305,18 @@ function Devices() {
         const result = response.data.connectionTest;
         
         if (result.success) {
-          console.log('✅ SSH Connection successful for', device.name + ':', result.message);
-          toast.success(`SSH connection to ${device.name} successful!`, { id: toastId });
+          console.log(`✅ ${protoLabel} Connection successful for`, device.name + ':', result.message);
+          toast.success(`${protoLabel} connection to ${device.name} successful!`, { id: toastId });
         } else {
-          console.warn('⚠️ SSH Connection failed for', device.name + ':', result.message);
-          toast.error(`SSH connection to ${device.name} failed: ${result.message}`, { id: toastId });
+          console.warn(`⚠️ ${protoLabel} Connection failed for`, device.name + ':', result.message);
+          toast.error(`${protoLabel} connection to ${device.name} failed: ${result.message}`, { id: toastId });
         }
       } else if (response.data && response.data.success !== undefined) {
         // Handle direct success response format
         if (response.data.success) {
-          toast.success(`SSH connection to ${device.name} successful!`, { id: toastId });
+          toast.success(`${protoLabel} connection to ${device.name} successful!`, { id: toastId });
         } else {
-          toast.error(`SSH connection to ${device.name} failed: ${response.data.message || 'Unknown error'}`, { id: toastId });
+          toast.error(`${protoLabel} connection to ${device.name} failed: ${response.data.message || 'Unknown error'}`, { id: toastId });
         }
       } else {
         console.error('Invalid response format:', response.data);
@@ -332,6 +337,8 @@ function Devices() {
       layer: 'layer-2',
       ip_address: '',
       ssh_port: 22,
+      protocol: 'ssh',
+      api_port: 443,
       username: '',
       password: '',
       enable_password: '',

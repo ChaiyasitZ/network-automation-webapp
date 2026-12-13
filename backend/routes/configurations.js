@@ -8,6 +8,9 @@ import ConfigurationBackup from '../models/ConfigurationBackup.js';
 import AuditLog from '../models/AuditLog.js';
 import llmService from '../services/llmService.js';
 import sshService from '../services/sshService.js';
+import DeploymentService from '../services/DeploymentService.js';
+import BackupService from '../services/BackupService.js';
+import { getDriverForDevice } from '../services/drivers/DriverFactory.js';
 import { authenticateToken, requireRole } from '../middleware/auth.js';
 import { getOrSetCache, invalidateCache, CacheKeys } from '../lib/cache.js';
 import { isValidUuid } from '../lib/supabase.js';
@@ -22,6 +25,10 @@ import {
   parseInterfaceBriefOutput,
   compareInterfaces,
 } from '../utils/interfaceNaming.js';
+import {
+  captureOperationalSnapshot,
+  compareOperationalSnapshots,
+} from '../utils/operationalChecks.js';
 
 const router = express.Router();
 
@@ -57,87 +64,24 @@ const applyConfigSchema = Joi.object({
   configuration_id: Joi.string().required(),
   skip_backup: Joi.boolean().default(false),
   override_config: Joi.string().allow('', null).max(200000).optional(),
+  enable_revert_timer: Joi.boolean().default(true),
+  revert_timer_minutes: Joi.number().integer().min(1).max(60).default(3),
+  auto_rollback_on_error: Joi.boolean().default(true),
+  run_post_check: Joi.boolean().default(false),
+  rollback_on_post_check_fail: Joi.boolean().default(true),
 });
 
 async function createPreChangeAutoBackup(device, userId, workspaceId, configuration, req) {
-  const backupResult = await sshService.createFullBackup(device, {
-    config_type: 'running-config',
-  });
-
-  if (!backupResult.success || !backupResult.runningConfig) {
-    throw new Error(
-      `Pre-change auto-backup failed: ${backupResult.runningError || backupResult.generalError || 'Unable to retrieve running-config'}`
-    );
-  }
-
-  const configHash = crypto
-    .createHash('sha256')
-    .update(backupResult.runningConfig)
-    .digest('hex');
-
-  const existingDuplicate = await ConfigurationBackup.findDuplicateHash(device.id, configHash);
-  if (existingDuplicate) {
-    await AuditLog.record({
-      userId,
-      workspaceId,
-      deviceId: device.id,
-      action: 'backup.pre_change_auto',
-      resourceType: 'backup',
-      resourceId: existingDuplicate.id,
-      status: 'success',
-      summary: `Reused matching pre-change backup "${existingDuplicate.backup_name}" for ${device.name}`,
-      details: {
-        device_name: device.name,
-        device_ip: device.ip_address,
-        configuration_id: configuration.id,
-        reused: true,
-      },
+  return BackupService.createPreChangeAutoBackup({
+    device,
+    userId,
+    workspaceId,
+    configuration,
+    reqMeta: {
       ipAddress: getClientIp(req),
       requestId: req?.requestId,
-    });
-    return { backup: existingDuplicate, reused: true };
-  }
-
-  const timestampLabel = new Date().toISOString().replace(/[:.]/g, '-');
-  const backup = await ConfigurationBackup.create({
-    device_id: device.id,
-    userId,
-    workspaceId,
-    backup_name: `Pre-Change: ${device.name} - ${timestampLabel}`,
-    description: `Automatic pre-change snapshot before deploying: ${String(configuration.prompt || '').substring(0, 120)}`,
-    running_config: backupResult.runningConfig,
-    backup_type: 'pre_change',
-    config_type: 'running-config',
-    file_size: backupResult.runningConfigSize || Buffer.byteLength(backupResult.runningConfig, 'utf8'),
-    config_hash: configHash,
-    created_by: 'auto-pre-change',
-    is_restore_point: true,
-    tags: ['pre-change', 'auto'],
-  });
-
-  invalidateCache(CacheKeys.backups(workspaceId));
-
-  await AuditLog.record({
-    userId,
-    workspaceId,
-    deviceId: device.id,
-    action: 'backup.pre_change_auto',
-    resourceType: 'backup',
-    resourceId: backup.id,
-    status: 'success',
-    summary: `Created automatic pre-change backup for ${device.name}`,
-    details: {
-      device_name: device.name,
-      device_ip: device.ip_address,
-      backup_name: backup.backup_name,
-      configuration_id: configuration.id,
-      reused: false,
     },
-    ipAddress: getClientIp(req),
-    requestId: req?.requestId,
   });
-
-  return { backup, reused: false };
 }
 
 const generateMultiConfigSchema = Joi.object({
@@ -1130,60 +1074,11 @@ router.post('/:id/dry-run', requireRole('operator', 'approver', 'admin'), async 
       return res.status(404).json({ success: false, message: 'Device not found' });
     }
 
-    const configText =
-      req.body?.override_config ||
-      configuration.deployment_config ||
-      configuration.generated_config ||
-      '';
-    const safety = evaluateConfigSafety(configText, device);
-    const configInterfaces = extractInterfaceReferences(configText);
-
-    let baselineConfig = '';
-    let baselineSource = 'none';
-    let deviceInterfaces = [];
-    let matched = [];
-    let mismatches = [];
-
-    try {
-      const backupRes = await sshService.createFullBackup(device, {
-        config_type: 'running-config',
-      });
-      if (backupRes.success && backupRes.runningConfig) {
-        baselineConfig = backupRes.runningConfig;
-        baselineSource = 'live-ssh';
-      }
-    } catch {
-      // Fall back to latest saved backup in Supabase
-    }
-
-    if (!baselineConfig) {
-      const recentBackups = await ConfigurationBackup.findByDevice(device.id, {
-        limit: 1,
-        offset: 0,
-        includeConfig: true,
-      });
-      if (recentBackups.length > 0 && recentBackups[0].running_config) {
-        baselineConfig = recentBackups[0].running_config;
-        baselineSource = 'latest-backup';
-      }
-    }
-
-    if (configInterfaces.length > 0) {
-      try {
-        const intfRes = await sshService.executeCommand(device, 'show ip interface brief');
-        deviceInterfaces = parseInterfaceBriefOutput(intfRes.output || '');
-        if (deviceInterfaces.length > 0) {
-          const cmp = compareInterfaces(configInterfaces, deviceInterfaces);
-          matched = cmp.matched;
-          mismatches = cmp.mismatched;
-        }
-      } catch {
-        // Non-fatal during dry-run if device is unreachable
-      }
-    }
-
-    const diff = computeCiscoConfigDiff(baselineConfig, configText);
-    const rollbackReadiness = detectArchiveAndRollbackSupport(baselineConfig, device.type);
+    const dryRun = await DeploymentService.dryRunConfiguration({
+      configuration,
+      device,
+      overrideConfig: req.body?.override_config || null,
+    });
 
     await AuditLog.record({
       userId: req.userId,
@@ -1192,16 +1087,17 @@ router.post('/:id/dry-run', requireRole('operator', 'approver', 'admin'), async 
       action: 'config.dry_run',
       resourceType: 'configuration',
       resourceId: configuration.id,
-      status: safety.allowed ? 'success' : 'blocked',
-      summary: `Dry-run diff preview for ${device.name} (${baselineSource})`,
+      status: dryRun.safety.allowed ? 'success' : 'blocked',
+      summary: `Dry-run diff preview for ${device.name} (${dryRun.baselineSource})`,
       details: {
         device_name: device.name,
         device_ip: device.ip_address,
-        baseline_source: baselineSource,
-        additions: diff.summary.additions,
-        removals: diff.summary.removals,
-        safety_allowed: safety.allowed,
-        interface_mismatches: mismatches.length,
+        protocol: dryRun.protocol,
+        baseline_source: dryRun.baselineSource,
+        additions: dryRun.diff.summary.additions,
+        removals: dryRun.diff.summary.removals,
+        safety_allowed: dryRun.safety.allowed,
+        interface_mismatches: dryRun.interfaces.mismatches?.length || 0,
       },
       ipAddress: getClientIp(req),
       requestId: req.requestId,
@@ -1209,23 +1105,18 @@ router.post('/:id/dry-run', requireRole('operator', 'approver', 'admin'), async 
 
     res.json({
       success: true,
+      protocol: dryRun.protocol,
       device: {
         id: device.id,
         name: device.name,
         type: device.type,
         ip_address: device.ip_address,
       },
-      baselineSource,
-      safety,
-      interfaces: {
-        checked: deviceInterfaces.length > 0,
-        deviceInterfaces,
-        matched,
-        mismatches,
-        blocked: mismatches.length > 0,
-      },
-      diff,
-      rollbackReadiness,
+      baselineSource: dryRun.baselineSource,
+      safety: dryRun.safety,
+      interfaces: dryRun.interfaces,
+      diff: dryRun.diff,
+      rollbackReadiness: dryRun.rollbackReadiness,
     });
   } catch (error) {
     console.error('Error running dry-run preview:', error);
@@ -1250,7 +1141,16 @@ router.post('/apply', requireRole('operator', 'approver', 'admin'), async (req, 
       });
     }
 
-    const { configuration_id, skip_backup = false, override_config } = value;
+    const {
+      configuration_id,
+      skip_backup = false,
+      override_config,
+      enable_revert_timer = true,
+      revert_timer_minutes = 3,
+      auto_rollback_on_error = true,
+      run_post_check = false,
+      rollback_on_post_check_fail = true,
+    } = value;
     if (!isValidUuid(configuration_id)) {
       return res.status(400).json({
         success: false,
@@ -1279,241 +1179,64 @@ router.post('/apply', requireRole('operator', 'approver', 'admin'), async (req, 
       });
     }
 
-    const trimmedOverride =
-      typeof override_config === 'string' && override_config.trim() ? override_config.trim() : '';
-
-    // 4-Eyes Change Approval Gate for operators when REQUIRE_CHANGE_APPROVAL=true
-    if (appConfig.auth.requireChangeApproval && req.userRole === 'operator') {
-      if (configuration.approval_status !== 'approved') {
-        await AuditLog.record({
-          userId: req.userId,
-          workspaceId: req.workspaceId,
-          deviceId: device.id,
-          action: 'config.deploy_blocked',
-          resourceType: 'configuration',
-          resourceId: configuration.id,
-          status: 'blocked',
-          summary: `Blocked unapproved deployment by operator on ${device.name}`,
-          details: {
-            device_name: device.name,
-            device_ip: device.ip_address,
-            approval_status: configuration.approval_status,
-          },
-          ipAddress: getClientIp(req),
-          requestId: req.requestId,
-        });
-        return res.status(403).json({
-          success: false,
-          message:
-            'Change approval from an approver or admin is required before deploying this configuration.',
-          code: 'APPROVAL_REQUIRED',
-          approval_status: configuration.approval_status,
-        });
-      }
-
-      const approvedBody = (
-        configuration.deployment_config ||
-        configuration.generated_config ||
-        ''
-      ).trim();
-      if (trimmedOverride && trimmedOverride !== approvedBody) {
-        return res.status(403).json({
-          success: false,
-          message:
-            'Cannot modify an approved configuration at deploy time. Save edits and request re-approval.',
-          code: 'APPROVAL_INVALIDATED',
-        });
-      }
-    }
-
-    const configToApply =
-      trimmedOverride || configuration.deployment_config || configuration.generated_config;
-
-    if (trimmedOverride) {
-      await ConfigurationHistory.updateById(configuration.id, {
-        generated_config: trimmedOverride,
-        deployment_config: trimmedOverride,
-      });
-    }
-    const safety = evaluateConfigSafety(configToApply, device);
-    if (!safety.allowed) {
-      await AuditLog.record({
-        userId: req.userId,
-        workspaceId: req.workspaceId,
-        deviceId: device.id,
-        action: 'config.deploy_blocked',
-        resourceType: 'configuration',
-        resourceId: configuration.id,
-        status: 'blocked',
-        summary: `Deployment blocked by safety policy for ${device.name}`,
-        details: {
-          device_name: device.name,
-          device_ip: device.ip_address,
-          violations: safety.violations,
-        },
+    const deployRes = await DeploymentService.deployConfiguration({
+      configuration,
+      device,
+      userId: req.userId,
+      workspaceId: req.workspaceId,
+      role: req.userRole,
+      options: {
+        skip_backup,
+        override_config,
+        enable_revert_timer,
+        revert_timer_minutes,
+        auto_rollback_on_error,
+        run_post_check,
+        rollback_on_post_check_fail,
+      },
+      reqMeta: {
         ipAddress: getClientIp(req),
         requestId: req.requestId,
-      });
-      return res.status(400).json({
+      },
+    });
+
+    if (!deployRes.success) {
+      const status = deployRes.httpStatus || 500;
+      const friendlyMessage =
+        deployRes.message ||
+        (deployRes.auto_rollback?.success
+          ? `${getErrorMessage(deployRes.errorType)} (automatically rolled back via ${deployRes.auto_rollback.method})`
+          : getErrorMessage(deployRes.errorType));
+
+      return res.status(status).json({
         success: false,
-        message: 'Deployment blocked by safety policy',
-        error: safety.violations.map((v) => v.reason).join('; '),
-        violations: safety.violations,
-        safety,
+        code: deployRes.code,
+        message: friendlyMessage,
+        error: deployRes.error,
+        errorType: deployRes.errorType,
+        violations: deployRes.violations,
+        safety: deployRes.safety,
+        approval_status: deployRes.approval_status,
+        post_check_report: deployRes.post_check_report,
+        auto_rollback: deployRes.auto_rollback,
+        deployment_time: deployRes.deployment_time,
+        deploymentTime: deployRes.deploymentTime,
       });
     }
 
-    let preChangeBackup = null;
-    let preChangeReused = false;
-    if (!skip_backup) {
-      try {
-        const autoBackup = await createPreChangeAutoBackup(
-          device,
-          req.userId,
-          req.workspaceId,
-          configuration,
-          req
-        );
-        preChangeBackup = autoBackup.backup;
-        preChangeReused = autoBackup.reused;
-      } catch (backupErr) {
-        await ConfigurationHistory.updateById(configuration.id, {
-          status: 'failed',
-          error_message: backupErr.message,
-        });
-        invalidateConfigCaches(req.workspaceId);
-
-        await AuditLog.record({
-          userId: req.userId,
-          workspaceId: req.workspaceId,
-          deviceId: device.id,
-          action: 'config.deploy_failed',
-          resourceType: 'configuration',
-          resourceId: configuration.id,
-          status: 'failed',
-          summary: `Deployment aborted before SSH push: ${backupErr.message}`,
-          details: {
-            device_name: device.name,
-            device_ip: device.ip_address,
-            stage: 'pre_change_backup',
-            error: backupErr.message,
-          },
-          ipAddress: getClientIp(req),
-          requestId: req.requestId,
-        });
-
-        return res.status(502).json({
-          success: false,
-          message: 'Pre-change auto-backup failed; deployment aborted for safety',
-          error: backupErr.message,
-        });
-      }
-    }
-
-    const deploymentStart = Date.now();
-    try {
-      console.log(
-        `📡 Deploying configuration to ${device.ip_address} (${configToApply.split('\n').length} lines)`
-      );
-
-      const sshResult = await sshService.sendConfigCommands(device, configToApply);
-      const deploymentTime = Date.now() - deploymentStart;
-      console.log(`✅ Configuration deployed successfully in ${deploymentTime}ms`);
-
-      await ConfigurationHistory.updateById(configuration.id, {
-        status: 'deployed',
-        deployed_config: configToApply,
-        deployed_at: Date.now(),
-        deployment_time: deploymentTime,
-        pre_change_backup_id: preChangeBackup?.id || null,
-        validated_before_deploy: true,
-      });
-      invalidateConfigCaches(req.workspaceId);
-
-      await AuditLog.record({
-        userId: req.userId,
-        workspaceId: req.workspaceId,
-        deviceId: device.id,
-        action: 'config.deploy',
-        resourceType: 'configuration',
-        resourceId: configuration.id,
-        status: 'success',
-        summary: `Deployed configuration to ${device.name} (${deploymentTime}ms)`,
-        details: {
-          device_name: device.name,
-          device_ip: device.ip_address,
-          deployment_time_ms: deploymentTime,
-          pre_change_backup_id: preChangeBackup?.id || null,
-          pre_change_backup_reused: preChangeReused,
-          session_reused: sshResult.sessionReused || false,
-        },
-        ipAddress: getClientIp(req),
-        requestId: req.requestId,
-      });
-
-      res.json({
-        success: true,
-        message: 'Configuration deployed successfully',
-        deployment_time: deploymentTime,
-        deployment_time_ms: deploymentTime,
-        deployment_time_seconds: (deploymentTime / 1000).toFixed(2),
-        output: sshResult.output,
-        session_reused: sshResult.sessionReused || false,
-        pre_change_backup: preChangeBackup
-          ? {
-              id: preChangeBackup.id,
-              backup_name: preChangeBackup.backup_name,
-              reused: preChangeReused,
-            }
-          : null,
-      });
-    } catch (sshError) {
-      const deploymentTime = Date.now() - deploymentStart;
-      console.error(`❌ Deployment failed after ${deploymentTime}ms: ${sshError.message}`);
-
-      await ConfigurationHistory.updateById(configuration.id, {
-        status: 'failed',
-        error_message: sshError.message,
-        deployment_time: deploymentTime,
-        pre_change_backup_id: preChangeBackup?.id || null,
-      });
-      invalidateConfigCaches(req.workspaceId);
-
-      await AuditLog.record({
-        userId: req.userId,
-        workspaceId: req.workspaceId,
-        deviceId: device.id,
-        action: 'config.deploy_failed',
-        resourceType: 'configuration',
-        resourceId: configuration.id,
-        status: 'failed',
-        summary: `Deployment failed on ${device.name}: ${sshError.message}`,
-        details: {
-          device_name: device.name,
-          device_ip: device.ip_address,
-          deployment_time_ms: deploymentTime,
-          pre_change_backup_id: preChangeBackup?.id || null,
-          error: sshError.message,
-        },
-        ipAddress: getClientIp(req),
-        requestId: req.requestId,
-      });
-
-      let errorType = 'deployment_error';
-      if (sshError.message.includes('timeout') || sshError.message.includes('unreachable')) {
-        errorType = 'connection_timeout';
-      } else if (sshError.message.includes('authentication') || sshError.message.includes('login')) {
-        errorType = 'authentication_failed';
-      }
-
-      res.status(500).json({
-        success: false,
-        message: getErrorMessage(errorType),
-        error: sshError.message,
-        errorType,
-        deploymentTime,
-      });
-    }
+    return res.json({
+      success: true,
+      protocol: deployRes.protocol,
+      message: deployRes.message || 'Configuration deployed successfully',
+      deployment_time: deployRes.deployment_time,
+      deployment_time_ms: deployRes.deployment_time_ms,
+      deployment_time_seconds: deployRes.deployment_time_seconds,
+      output: deployRes.output,
+      session_reused: deployRes.session_reused || false,
+      pre_change_backup: deployRes.pre_change_backup,
+      protection: deployRes.protection,
+      post_check_report: deployRes.post_check_report,
+    });
   } catch (error) {
     console.error('❌ Error applying configuration:', error);
     res.status(500).json({
@@ -1936,25 +1659,32 @@ router.post('/:id/rollback', requireRole('operator', 'approver', 'admin'), async
       `📡 Rolling back ${device.name} from config ${currentConfig.id} to ${targetConfig.id}`
     );
 
+    const driver = getDriverForDevice(device);
     let sshResult;
     let rollbackMode = 'snippet_reapply';
     let rollbackWarning = null;
 
-    if (currentConfig.rollback_checkpoint) {
+    if (currentConfig.rollback_checkpoint && driver.protocol === 'ssh') {
       rollbackMode = 'configure_replace';
-      sshResult = await sshService.rollbackViaConfigureReplace(
-        device,
-        currentConfig.rollback_checkpoint
-      );
+      sshResult = await driver.rollback(device, {
+        method: 'configure_replace',
+        checkpointPath: currentConfig.rollback_checkpoint,
+      });
     } else if (currentConfig.pre_change_backup_id) {
       const preBackup = await ConfigurationBackup.findById(currentConfig.pre_change_backup_id, {
         includeConfig: true,
       });
       if (preBackup?.running_config) {
-        rollbackMode = 'pre_change_snapshot';
-        sshResult = await sshService.restoreBackupSafely(device, preBackup.running_config, {
-          tolerateErrors: true,
-        });
+        rollbackMode =
+          driver.protocol === 'restconf' ? 'restconf_yang_replace' : 'pre_change_snapshot';
+        sshResult = await driver.rollback(
+          device,
+          {
+            method: 'pre_change_snapshot',
+            runningConfig: preBackup.running_config,
+          },
+          { tolerateErrors: true }
+        );
       }
     }
 
@@ -1962,7 +1692,7 @@ router.post('/:id/rollback', requireRole('operator', 'approver', 'admin'), async
       rollbackMode = 'snippet_reapply';
       rollbackWarning =
         'No pre-change full snapshot was linked; re-applied target snippet only (extra commands from newer change may still remain).';
-      sshResult = await sshService.sendConfigCommands(device, configToApply);
+      sshResult = await driver.applyConfig(device, configToApply);
     }
 
     await Promise.all([

@@ -84,6 +84,7 @@ const DeviceFormModal = memo(function DeviceFormModal({
                   >
                     <option value="switch">Switch</option>
                     <option value="router">Router</option>
+                    <option value="ios-xe">Cisco IOS-XE</option>
                     <option value="nexus">Nexus (NX-OS)</option>
                   </select>
                 </div>
@@ -149,6 +150,47 @@ const DeviceFormModal = memo(function DeviceFormModal({
                     onChange={(e) => {
                       const parsed = parseInt(e.target.value, 10);
                       setFormData({ ...formData, ssh_port: Number.isNaN(parsed) ? '' : parsed });
+                    }}
+                  />
+                </div>
+              </div>
+
+              <div className={`grid grid-cols-1 md:grid-cols-2 ${formStyles.gridGap}`}>
+                <div>
+                  <label
+                    htmlFor="device-protocol"
+                    className={`block ${formStyles.labelSize} font-medium text-gray-700 dark:text-gray-300`}
+                  >
+                    Automation Protocol
+                  </label>
+                  <select
+                    id="device-protocol"
+                    className="input mt-1"
+                    value={formData.protocol || 'ssh'}
+                    onChange={(e) => setFormData({ ...formData, protocol: e.target.value })}
+                  >
+                    <option value="ssh">SSH (CLI)</option>
+                    <option value="restconf">RESTCONF (HTTPS YANG)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="device-api-port"
+                    className={`block ${formStyles.labelSize} font-medium text-gray-700 dark:text-gray-300`}
+                  >
+                    {formData.protocol === 'restconf' ? 'RESTCONF HTTPS Port' : 'API Port (Optional)'}
+                  </label>
+                  <input
+                    id="device-api-port"
+                    type="number"
+                    min="1"
+                    max="65535"
+                    className="input mt-1 tabular-nums"
+                    value={formData.api_port ?? 443}
+                    onChange={(e) => {
+                      const parsed = parseInt(e.target.value, 10);
+                      setFormData({ ...formData, api_port: Number.isNaN(parsed) ? '' : parsed });
                     }}
                   />
                 </div>

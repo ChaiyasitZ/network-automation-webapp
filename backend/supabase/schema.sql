@@ -71,6 +71,8 @@ CREATE TABLE IF NOT EXISTS public.devices (
   layer TEXT CHECK (layer IS NULL OR layer IN ('layer-2', 'layer-3')),
   ip_address TEXT NOT NULL,
   ssh_port INTEGER NOT NULL DEFAULT 22 CHECK (ssh_port >= 1 AND ssh_port <= 65535),
+  protocol TEXT NOT NULL DEFAULT 'ssh' CHECK (protocol IN ('ssh', 'restconf', 'netconf')),
+  api_port INTEGER NOT NULL DEFAULT 443 CHECK (api_port >= 1 AND api_port <= 65535),
   username TEXT NOT NULL,
   password TEXT NOT NULL,
   enable_password TEXT,
@@ -95,6 +97,7 @@ CREATE INDEX IF NOT EXISTS idx_devices_user_id ON public.devices (user_id);
 CREATE INDEX IF NOT EXISTS idx_devices_status ON public.devices (status);
 CREATE INDEX IF NOT EXISTS idx_devices_type ON public.devices (type);
 CREATE INDEX IF NOT EXISTS idx_devices_vendor ON public.devices (vendor);
+CREATE INDEX IF NOT EXISTS idx_devices_protocol ON public.devices (protocol);
 
 -- 4. Configuration Backups table (must be created before configuration_histories due to restored_from FK)
 CREATE TABLE IF NOT EXISTS public.configuration_backups (
@@ -142,21 +145,22 @@ CREATE TABLE IF NOT EXISTS public.configuration_histories (
   approved_at TIMESTAMPTZ,
   approval_note TEXT,
   ai_model TEXT NOT NULL DEFAULT 'gemini-4-hydrogen',
-  config_type TEXT NOT NULL DEFAULT 'cli' CHECK (config_type IN ('cli')),
+  config_type TEXT NOT NULL DEFAULT 'cli' CHECK (config_type IN ('cli', 'yang-json')),
   execution_time INTEGER CHECK (execution_time >= 0),
   error_message TEXT,
   user_rating INTEGER CHECK (user_rating >= 1 AND user_rating <= 5),
   feedback_text TEXT,
-  created_at BIGINT NOT NULL DEFAULT (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT,
-  updated_at BIGINT NOT NULL DEFAULT (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT,
-  deployed_at BIGINT,
-  rolled_back_at BIGINT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  deployed_at TIMESTAMPTZ,
+  rolled_back_at TIMESTAMPTZ,
   rolled_back_by UUID REFERENCES public.configuration_histories(id) ON DELETE SET NULL,
   rollback_reason TEXT,
   restored_from UUID REFERENCES public.configuration_backups(id) ON DELETE SET NULL,
   restored_from_config UUID REFERENCES public.configuration_histories(id) ON DELETE SET NULL,
   pre_change_backup_id UUID REFERENCES public.configuration_backups(id) ON DELETE SET NULL,
   rollback_checkpoint TEXT,
+  post_check_report JSONB,
   validated_before_deploy BOOLEAN NOT NULL DEFAULT FALSE,
   deployment_time INTEGER CHECK (deployment_time >= 0)
 );
@@ -218,6 +222,71 @@ CREATE TRIGGER trg_audit_logs_immutable
   FOR EACH ROW
   EXECUTE FUNCTION public.prevent_audit_log_mutation();
 
+-- 7. Automation Jobs & Items tables (Milestone 4: Async Batch Deploy, Canary Rollout & Schedules)
+CREATE TABLE IF NOT EXISTS public.automation_jobs (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  workspace_id TEXT NOT NULL DEFAULT 'default',
+  created_by UUID REFERENCES public.users(id) ON DELETE SET NULL,
+  job_type TEXT NOT NULL CHECK (job_type IN ('batch_deploy', 'scheduled_backup', 'drift_check', 'retention_cleanup')),
+  strategy TEXT NOT NULL DEFAULT 'canary' CHECK (strategy IN ('canary', 'rolling', 'parallel')),
+  canary_count INTEGER NOT NULL DEFAULT 1,
+  halt_on_error BOOLEAN NOT NULL DEFAULT TRUE,
+  status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'running', 'completed', 'halted', 'failed', 'cancelled')),
+  phase TEXT NOT NULL DEFAULT 'queued',
+  total_items INTEGER NOT NULL DEFAULT 0,
+  completed_items INTEGER NOT NULL DEFAULT 0,
+  failed_items INTEGER NOT NULL DEFAULT 0,
+  skipped_items INTEGER NOT NULL DEFAULT 0,
+  options JSONB NOT NULL DEFAULT '{}'::jsonb,
+  summary JSONB,
+  error_message TEXT,
+  started_at TIMESTAMPTZ,
+  finished_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_automation_jobs_workspace_created
+  ON public.automation_jobs (workspace_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_automation_jobs_status
+  ON public.automation_jobs (status);
+
+CREATE TABLE IF NOT EXISTS public.automation_job_items (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  job_id UUID NOT NULL REFERENCES public.automation_jobs(id) ON DELETE CASCADE,
+  workspace_id TEXT NOT NULL DEFAULT 'default',
+  configuration_id UUID REFERENCES public.configuration_histories(id) ON DELETE SET NULL,
+  device_id UUID REFERENCES public.devices(id) ON DELETE SET NULL,
+  device_name TEXT,
+  device_ip TEXT,
+  phase TEXT NOT NULL DEFAULT 'rollout' CHECK (phase IN ('canary', 'rollout')),
+  sequence_order INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'running', 'succeeded', 'failed', 'rolled_back', 'skipped', 'cancelled')),
+  result JSONB,
+  error_message TEXT,
+  started_at TIMESTAMPTZ,
+  finished_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_automation_job_items_job_seq
+  ON public.automation_job_items (job_id, sequence_order ASC);
+CREATE INDEX IF NOT EXISTS idx_automation_job_items_device
+  ON public.automation_job_items (device_id);
+
+DROP TRIGGER IF EXISTS trg_automation_jobs_updated_at ON public.automation_jobs;
+CREATE TRIGGER trg_automation_jobs_updated_at
+  BEFORE UPDATE ON public.automation_jobs
+  FOR EACH ROW
+  EXECUTE FUNCTION public.set_updated_at();
+
+DROP TRIGGER IF EXISTS trg_automation_job_items_updated_at ON public.automation_job_items;
+CREATE TRIGGER trg_automation_job_items_updated_at
+  BEFORE UPDATE ON public.automation_job_items
+  FOR EACH ROW
+  EXECUTE FUNCTION public.set_updated_at();
+
 -- Enable Row Level Security on all tables
 -- Backend uses SUPABASE_SECRET_KEY (bypasses RLS); publishable key cannot read SSH credentials.
 ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
@@ -226,3 +295,5 @@ ALTER TABLE public.devices ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.configuration_backups ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.configuration_histories ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.automation_jobs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.automation_job_items ENABLE ROW LEVEL SECURITY;

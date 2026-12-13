@@ -2,6 +2,7 @@ import { Client } from 'ssh2';
 import { redactCiscoSecrets } from '../utils/crypto.js';
 import { cleanBackupForRestore } from '../utils/configDiff.js';
 import { assertTargetDeviceIp } from '../utils/networkGuard.js';
+import { withDistributedDeviceLock } from '../lib/distributedLock.js';
 
 const PRIV_PROMPT_REGEX = /(?:^|\r?\n)[\w.-]+#\s*$/;
 const USER_PROMPT_REGEX = /(?:^|\r?\n)[\w.-]+>\s*$/;
@@ -32,27 +33,11 @@ export class SSHService {
   }
 
   /**
-   * Per-device FIFO mutex so concurrent deploys/backups never interleave on the same device.
+   * Per-device exclusive lock: uses Redis distributed lock (SET NX PX + Lua release + TTL renewal)
+   * across replicas when REDIS_URL is configured, and falls back to an in-process FIFO mutex locally.
    */
-  async withDeviceLock(deviceId, fn) {
-    const key = String(deviceId || 'default');
-    const prev = this.deviceLocks.get(key) || Promise.resolve();
-    let release;
-    const current = new Promise((resolve) => {
-      release = resolve;
-    });
-    const chained = prev.then(() => current);
-    this.deviceLocks.set(key, chained);
-
-    await prev;
-    try {
-      return await fn();
-    } finally {
-      release();
-      if (this.deviceLocks.get(key) === chained) {
-        this.deviceLocks.delete(key);
-      }
-    }
+  async withDeviceLock(deviceId, fn, options = {}) {
+    return withDistributedDeviceLock(deviceId, fn, options);
   }
 
   /**
@@ -248,7 +233,15 @@ export class SSHService {
         tolerateErrors = false,
         useSession = true,
         connection: injectedConnection = null,
+        revertTimerMinutes = 0,
+        deferConfirm = false,
+        deferSave = false,
       } = options;
+
+      const clampedRevertMinutes =
+        deviceConfig.type !== 'nexus' && Number(revertTimerMinutes) > 0
+          ? Math.min(60, Math.max(1, Math.round(Number(revertTimerMinutes))))
+          : 0;
 
       const configCommands = String(commands || '')
         .split('\n')
@@ -265,9 +258,15 @@ export class SSHService {
 
       const saveCommand =
         deviceConfig.type === 'nexus' ? 'copy running-config startup-config' : 'write memory';
+      const initialConfCommand =
+        clampedRevertMinutes > 0
+          ? `configure terminal revert timer ${clampedRevertMinutes}`
+          : 'configure terminal';
 
       console.log(
-        `🔧 Starting configuration deployment to ${deviceConfig.ip_address} (${configCommands.length} command(s))`
+        `🔧 Starting configuration deployment to ${deviceConfig.ip_address} (${configCommands.length} command(s)${
+          clampedRevertMinutes > 0 ? `, revert timer: ${clampedRevertMinutes}m` : ''
+        })`
       );
       if (process.env.SSH_DEBUG === 'true') {
         console.log(`📝 Commands:\n${redactCiscoSecrets(configCommands.join('\n'))}`);
@@ -345,6 +344,9 @@ export class SSHService {
         let lastCommandSent = '';
         let errorCount = 0;
         const cliErrors = [];
+        let revertTimerActive = clampedRevertMinutes > 0;
+        let revertConfirmed = false;
+        let savedToNvram = false;
         let settled = false;
         let stepTimer = null;
         let abortTimer = null;
@@ -387,6 +389,10 @@ export class SSHService {
                 ? `Deployment completed with ${errorCount} warning(s)`
                 : null,
             sessionReused,
+            revertTimerActive,
+            revertConfirmed,
+            pendingConfirm: revertTimerActive && !revertConfirmed,
+            savedToNvram,
           });
         };
 
@@ -439,16 +445,25 @@ export class SSHService {
           );
           try {
             stream.write('end\r\n');
+            if (revertTimerActive) {
+              console.warn(
+                `↩️ Triggering immediate "configure revert now" on ${deviceConfig.ip_address}`
+              );
+              stream.write('configure revert now\r\n');
+            }
           } catch {
             // ignore
           }
           abortTimer = setTimeout(() => {
-            finishReject(
-              new Error(
-                `Configuration deployment aborted due to CLI error on "${lastCommandSent || 'command'}": ${reasonText}`
-              ),
-              false
+            const abortErr = new Error(
+              `Configuration deployment aborted due to CLI error on "${lastCommandSent || 'command'}": ${reasonText}`
             );
+            abortErr.cliErrors = [...cliErrors];
+            abortErr.failedCommand = lastCommandSent;
+            abortErr.revertTimerActive = revertTimerActive;
+            abortErr.revertedImmediately = revertTimerActive;
+            abortErr.commandsSentBeforeError = cmdIdx;
+            finishReject(abortErr, false);
           }, 100);
           abortTimer.unref?.();
         };
@@ -481,9 +496,24 @@ export class SSHService {
             return;
           }
 
+          // Graceful fallback if device rejects "configure terminal revert timer" (archive not enabled)
+          if (
+            phase === 'wait_conf_t' &&
+            revertTimerActive &&
+            (CLI_ERROR_REGEX.test(turnBuffer) || /archive\s+is\s+not\s+enabled|not\s+configured/i.test(turnBuffer))
+          ) {
+            console.warn(
+              `⚠️ Device ${deviceConfig.ip_address} does not support "configure terminal revert timer"; falling back to standard "configure terminal"`
+            );
+            revertTimerActive = false;
+            phase = 'wait_conf_t_fallback';
+            scheduleWrite(() => writeLine('configure terminal'));
+            return;
+          }
+
           // Detect CLI errors during config execution
           if (
-            (phase === 'sending_config' || phase === 'wait_conf_t') &&
+            (phase === 'sending_config' || phase === 'wait_conf_t' || phase === 'wait_conf_t_fallback') &&
             CLI_ERROR_REGEX.test(turnBuffer)
           ) {
             errorCount++;
@@ -503,12 +533,13 @@ export class SSHService {
           switch (phase) {
             case 'wait_initial_prompt': {
               if (CONFIG_PROMPT_REGEX.test(turnBuffer)) {
+                revertTimerActive = false;
                 phase = 'sending_config';
                 turnBuffer = '';
                 sendNextConfigOrFinish();
               } else if (PRIV_PROMPT_REGEX.test(turnBuffer)) {
                 phase = 'wait_conf_t';
-                scheduleWrite(() => writeLine('configure terminal'));
+                scheduleWrite(() => writeLine(initialConfCommand));
               } else if (USER_PROMPT_REGEX.test(turnBuffer)) {
                 phase = 'wait_enable';
                 scheduleWrite(() => writeLine('enable'));
@@ -530,7 +561,7 @@ export class SSHService {
                 stream.write(enableSecret + '\r\n');
               } else if (PRIV_PROMPT_REGEX.test(turnBuffer)) {
                 phase = 'wait_conf_t';
-                scheduleWrite(() => writeLine('configure terminal'));
+                scheduleWrite(() => writeLine(initialConfCommand));
               } else if (USER_PROMPT_REGEX.test(turnBuffer)) {
                 finishReject(
                   new Error('Authentication failed entering privileged enable mode'),
@@ -540,7 +571,8 @@ export class SSHService {
               break;
             }
 
-            case 'wait_conf_t': {
+            case 'wait_conf_t':
+            case 'wait_conf_t_fallback': {
               if (ANY_PROMPT_REGEX.test(turnBuffer)) {
                 phase = 'sending_config';
                 turnBuffer = '';
@@ -569,6 +601,32 @@ export class SSHService {
                   );
                   return;
                 }
+
+                // Caller wants to run post-check operational validation before confirming & saving
+                if ((revertTimerActive && deferConfirm) || deferSave) {
+                  phase = 'done';
+                  finishSuccess();
+                  return;
+                }
+
+                if (revertTimerActive) {
+                  phase = 'wait_confirm';
+                  console.log(`✅ Confirming revert-timer change via "configure confirm"`);
+                  scheduleWrite(() => writeLine('configure confirm'));
+                  return;
+                }
+
+                phase = 'wait_save';
+                console.log(`💾 Saving configuration via "${saveCommand}"`);
+                scheduleWrite(() => writeLine(saveCommand));
+              }
+              break;
+            }
+
+            case 'wait_confirm': {
+              if (PRIV_PROMPT_REGEX.test(turnBuffer)) {
+                revertConfirmed = true;
+                turnBuffer = '';
                 phase = 'wait_save';
                 console.log(`💾 Saving configuration via "${saveCommand}"`);
                 scheduleWrite(() => writeLine(saveCommand));
@@ -586,6 +644,7 @@ export class SSHService {
                 return;
               }
               if (PRIV_PROMPT_REGEX.test(turnBuffer)) {
+                savedToNvram = true;
                 phase = 'done';
                 finishSuccess();
               }
@@ -2036,6 +2095,206 @@ export class SSHService {
       ...result,
       method: 'cleaned_backup_restore',
       cleanedLineCount,
+    };
+  }
+
+  /**
+   * Run a short sequence of privileged EXEC commands (e.g. checkpoint, configure confirm, configure revert now).
+   */
+  async _runPrivilegedExecCommands(deviceConfig, commandList, options = {}) {
+    const deviceId = deviceConfig.id || deviceConfig._id || deviceConfig.ip_address;
+    const cmds = (Array.isArray(commandList) ? commandList : [commandList]).filter(Boolean);
+    if (cmds.length === 0) {
+      return { success: true, output: '' };
+    }
+
+    return this.withDeviceLock(deviceId, async () => {
+      const { connection: injectedConnection = null } = options;
+      const conn = injectedConnection || (await this.connect(deviceConfig));
+
+      const stream = await new Promise((resolve, reject) => {
+        conn.shell({ pty: true }, (err, s) => {
+          if (err) reject(new Error(`Failed to create shell: ${err.message}`));
+          else resolve(s);
+        });
+      });
+
+      return await new Promise((resolve, reject) => {
+        let fullOutput = '';
+        let turnBuffer = '';
+        let phase = 'wait_initial';
+        let idx = 0;
+        let settled = false;
+        let stepTimer = null;
+
+        const clearAll = () => {
+          clearTimeout(timeout);
+          if (stepTimer) clearTimeout(stepTimer);
+        };
+
+        const finishResolve = () => {
+          if (settled) return;
+          settled = true;
+          clearAll();
+          try {
+            stream.end();
+          } catch {
+            // ignore
+          }
+          if (!injectedConnection) this.disconnect(deviceId);
+          resolve({ success: true, output: fullOutput.trim() });
+        };
+
+        const finishReject = (err) => {
+          if (settled) return;
+          settled = true;
+          clearAll();
+          try {
+            stream.end();
+          } catch {
+            // ignore
+          }
+          if (!injectedConnection) this.disconnect(deviceId);
+          reject(err);
+        };
+
+        const timeout = setTimeout(() => {
+          finishReject(new Error('Privileged EXEC command timeout'));
+        }, Number(process.env.SSH_DEPLOY_TIMEOUT_MS) || 30000);
+        timeout.unref?.();
+
+        const scheduleWrite = (line) => {
+          const delay = this.commandDelayMs;
+          turnBuffer = '';
+          if (delay <= 0) {
+            stream.write(line + '\r\n');
+          } else {
+            stepTimer = setTimeout(() => {
+              if (!settled) stream.write(line + '\r\n');
+            }, delay);
+            stepTimer.unref?.();
+          }
+        };
+
+        const sendNext = () => {
+          if (idx < cmds.length) {
+            const nextCmd = cmds[idx++];
+            phase = 'running';
+            scheduleWrite(nextCmd);
+          } else {
+            phase = 'done';
+            finishResolve();
+          }
+        };
+
+        stream.on('data', (data) => {
+          if (settled) return;
+          const chunk = data.toString();
+          fullOutput += chunk;
+          turnBuffer += chunk;
+
+          if (phase === 'running' && CLI_ERROR_REGEX.test(turnBuffer)) {
+            finishReject(new Error(`Privileged EXEC command failed: ${turnBuffer.trim()}`));
+            return;
+          }
+
+          if (phase === 'wait_initial') {
+            if (PRIV_PROMPT_REGEX.test(turnBuffer)) {
+              sendNext();
+            } else if (USER_PROMPT_REGEX.test(turnBuffer)) {
+              phase = 'wait_enable';
+              scheduleWrite('enable');
+            }
+          } else if (phase === 'wait_enable') {
+            if (ENABLE_DENIED_REGEX.test(turnBuffer)) {
+              finishReject(new Error('Device rejected enable command'));
+              return;
+            }
+            if (PASSWORD_PROMPT_REGEX.test(turnBuffer)) {
+              const secret = deviceConfig.enable_password || deviceConfig.password;
+              turnBuffer = '';
+              stream.write(secret + '\r\n');
+            } else if (PRIV_PROMPT_REGEX.test(turnBuffer)) {
+              sendNext();
+            }
+          } else if (phase === 'running') {
+            if (/\[confirm\]|Destination filename/i.test(turnBuffer)) {
+              turnBuffer = '';
+              stream.write('\r\n');
+            } else if (PRIV_PROMPT_REGEX.test(turnBuffer)) {
+              sendNext();
+            }
+          }
+        });
+
+        stream.on('close', () => {
+          if (settled) return;
+          if (phase === 'done') finishResolve();
+          else finishReject(new Error('SSH session closed before EXEC sequence completed'));
+        });
+
+        stream.on('error', (error) => {
+          finishReject(new Error(`SSH stream error: ${error.message}`));
+        });
+
+        stream.write('\r\n');
+      });
+    });
+  }
+
+  /**
+   * Create a native Cisco NX-OS checkpoint before pushing changes.
+   */
+  async createNxosCheckpoint(deviceConfig, checkpointName, options = {}) {
+    const safeName = String(checkpointName || `netauto_pre_${Date.now()}`)
+      .replace(/[^A-Za-z0-9_-]/g, '_')
+      .slice(0, 64);
+    const res = await this._runPrivilegedExecCommands(
+      deviceConfig,
+      [`checkpoint ${safeName}`],
+      options
+    );
+    return {
+      success: true,
+      checkpointName: safeName,
+      output: res.output,
+    };
+  }
+
+  /**
+   * Confirm a pending IOS revert timer (`configure confirm`) and save running-config to NVRAM.
+   */
+  async confirmAndSaveConfig(deviceConfig, { confirmRevert = false, connection = null } = {}) {
+    const saveCommand =
+      deviceConfig.type === 'nexus' ? 'copy running-config startup-config' : 'write memory';
+    const cmds = [];
+    if (confirmRevert && deviceConfig.type !== 'nexus') {
+      cmds.push('configure confirm');
+    }
+    cmds.push(saveCommand);
+
+    const res = await this._runPrivilegedExecCommands(deviceConfig, cmds, { connection });
+    return {
+      success: true,
+      confirmed: Boolean(confirmRevert && deviceConfig.type !== 'nexus'),
+      saved: true,
+      output: res.output,
+    };
+  }
+
+  /**
+   * Immediately cancel and revert a pending IOS `configure terminal revert timer` session.
+   */
+  async triggerImmediateRevert(deviceConfig, { connection = null } = {}) {
+    const res = await this._runPrivilegedExecCommands(
+      deviceConfig,
+      ['configure revert now'],
+      { connection }
+    );
+    return {
+      success: true,
+      method: 'configure_revert_now',
+      output: res.output,
     };
   }
 

@@ -71,12 +71,20 @@ describe('Milestone 2 — SSRF IP Guard & CIDR Allowlist (networkGuard.js)', () 
   });
 
   test('allows valid RFC1918 and routable management IPs when no CIDR allowlist is set', () => {
-    delete process.env.ALLOWED_DEVICE_CIDRS;
-
-    for (const ip of ['10.10.0.1', '172.16.20.5', '192.168.100.254', 'fd00:10::1']) {
-      const res = validateTargetDeviceIp(ip);
-      expect(res.allowed).toBe(true);
-      expect(res.normalizedIp).toBe(ip);
+    const prevCidrs = process.env.ALLOWED_DEVICE_CIDRS;
+    process.env.ALLOWED_DEVICE_CIDRS = '';
+    try {
+      for (const ip of ['10.10.0.1', '172.16.20.5', '192.168.100.254', 'fd00:10::1']) {
+        const res = validateTargetDeviceIp(ip);
+        expect(res.allowed).toBe(true);
+        expect(res.normalizedIp).toBe(ip);
+      }
+    } finally {
+      if (prevCidrs === undefined) {
+        delete process.env.ALLOWED_DEVICE_CIDRS;
+      } else {
+        process.env.ALLOWED_DEVICE_CIDRS = prevCidrs;
+      }
     }
   });
 

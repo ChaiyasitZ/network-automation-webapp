@@ -5,7 +5,8 @@ import Device from '../models/Device.js';
 import ConfigurationBackup from '../models/ConfigurationBackup.js';
 import ConfigurationHistory from '../models/ConfigurationHistory.js';
 import AuditLog from '../models/AuditLog.js';
-import sshService from '../services/sshService.js';
+import BackupService from '../services/BackupService.js';
+import { getDriverForDevice } from '../services/drivers/DriverFactory.js';
 import { authenticateToken, requireRole } from '../middleware/auth.js';
 import { getOrSetCache, invalidateCache, CacheKeys } from '../lib/cache.js';
 import { isValidUuid } from '../lib/supabase.js';
@@ -205,42 +206,21 @@ router.get('/test/:device_id', requireRole('operator', 'approver', 'admin'), asy
     console.log(`🧪 Testing backup for ${device.name}`);
 
     try {
-      const connectionTest = await sshService.testConnection(device);
+      const testRes = await BackupService.testDeviceBackup({ device });
 
-      if (!connectionTest.success) {
+      if (!testRes.success) {
         return res.json({
           success: false,
           message: 'Connection test failed',
-          error: connectionTest.message,
+          error: testRes.message,
           device_name: device.name,
           device_ip: device.ip_address,
         });
       }
 
-      const configResult = await sshService.createFullBackup(device, { config_type: 'both' });
-
-      const runningConfigResult =
-        configResult.success && configResult.runningConfig
-          ? {
-              success: true,
-              config: configResult.runningConfig,
-              size: configResult.runningConfigSize || configResult.runningConfig.length,
-            }
-          : { success: false, error: configResult.message || 'No running config', config: '', size: 0 };
-
-      const startupConfigResult =
-        configResult.success && configResult.startupConfig
-          ? {
-              success: true,
-              config: configResult.startupConfig,
-              size: configResult.startupConfigSize || configResult.startupConfig.length,
-            }
-          : {
-              success: false,
-              error: configResult.message || 'No startup config',
-              config: null,
-              size: 0,
-            };
+      const connectionTest = testRes.connection || {};
+      const runningConfigResult = testRes.running;
+      const startupConfigResult = testRes.startup;
 
       res.json({
         success: true,
@@ -462,7 +442,8 @@ router.post('/', requireRole('operator', 'approver', 'admin'), async (req, res) 
     console.log(`💾 Creating backup for ${device.name} (${device.ip_address})`);
 
     try {
-      const backupResult = await sshService.createFullBackup(device, { config_type });
+      const driver = getDriverForDevice(device);
+      const backupResult = await driver.createFullBackup(device, { config_type });
 
       if (!backupResult.success) {
         throw new Error(
@@ -634,137 +615,24 @@ router.post('/:id/restore', requireRole('admin'), async (req, res) => {
     }
 
     try {
-      let checkpointId = null;
-      if (create_checkpoint) {
-        try {
-          const checkpointResult = await sshService.createFullBackup(device, {
-            config_type: 'running-config',
-          });
-          if (checkpointResult.success) {
-            const checkpointHash = crypto
-              .createHash('sha256')
-              .update(checkpointResult.runningConfig || '')
-              .digest('hex');
-
-            const checkpoint = await ConfigurationBackup.create({
-              device_id: device.id,
-              backup_name: `Pre-restore checkpoint - ${new Date().toISOString()}`,
-              description: `Automatic checkpoint before restoring backup: ${backup.backup_name}`,
-              running_config: checkpointResult.runningConfig,
-              startup_config: checkpointResult.startupConfig,
-              backup_type: 'manual',
-              file_size:
-                (checkpointResult.runningConfigSize || 0) +
-                (checkpointResult.startupConfigSize || 0),
-              config_hash: checkpointHash,
-              created_by: 'system',
-              is_restore_point: true,
-              userId: req.userId,
-              workspaceId: req.workspaceId,
-            });
-            checkpointId = checkpoint.id;
-          }
-        } catch {
-          // Non-fatal: continue with restore even if checkpoint fails
-        }
-      }
-
-      let configToRestore = '';
-      let configSource = '';
-
-      if (restore_type === 'startup') {
-        if (!backup.startup_config) {
-          return res.status(400).json({
-            success: false,
-            message: 'Startup configuration not available in this backup',
-          });
-        }
-        configToRestore = backup.startup_config;
-        configSource = 'startup';
-      } else if (restore_type === 'running') {
-        if (!backup.running_config) {
-          return res.status(400).json({
-            success: false,
-            message: 'Running configuration not available in this backup',
-          });
-        }
-        configToRestore = backup.running_config;
-        configSource = 'running';
-      } else if (restore_type === 'both') {
-        if (backup.running_config) {
-          configToRestore = backup.running_config;
-          configSource = 'running';
-        } else if (backup.startup_config) {
-          configToRestore = backup.startup_config;
-          configSource = 'startup';
-        } else {
-          return res.status(400).json({
-            success: false,
-            message: 'No configuration available in this backup',
-          });
-        }
-      }
-
-      const restoreResult = await sshService.restoreBackupSafely(device, configToRestore, {
-        tolerateErrors: true,
-      });
-      if (!restoreResult.success) {
-        throw new Error(
-          restoreResult.error || restoreResult.message || 'Failed to restore configuration'
-        );
-      }
-
-      const lastDeployedConfig = await ConfigurationHistory.findLatestDeployedByDevice(device.id, {
-        workspaceId: req.workspaceId,
-      });
-
-      const configHistory = await ConfigurationHistory.create({
-        device_id: device.id,
+      const {
+        configSource,
+        configToRestore,
+        checkpointId,
+        restoreResult,
+        lastDeployedConfig,
+        configHistory,
+      } = await BackupService.restoreDeviceBackup({
+        backup,
+        device,
+        restoreType: restore_type,
+        createCheckpoint: create_checkpoint,
         userId: req.userId,
         workspaceId: req.workspaceId,
-        prompt: `Configuration restored from backup: ${backup.backup_name}`,
-        generated_config: configToRestore,
-        deployed_config: restoreResult.output,
-        status: 'deployed',
-        ai_model: 'backup_restore',
-        execution_time: 0,
-        deployed_at: Date.now(),
-        restored_from: backup.id,
-        restored_from_config: lastDeployedConfig?.id || null,
-      });
-
-      if (lastDeployedConfig) {
-        await ConfigurationHistory.updateById(lastDeployedConfig.id, {
-          status: 'rolled_back',
-          rolled_back_at: Date.now(),
-          rolled_back_by: configHistory.id,
-          rollback_reason: `Rolled back by restoring backup: ${backup.backup_name}`,
-        });
-      }
-
-      invalidateCache(CacheKeys.backups(req.workspaceId));
-      invalidateCache(CacheKeys.configurations(req.workspaceId));
-      invalidateCache(`configHistory:${req.workspaceId}`);
-
-      await AuditLog.record({
-        userId: req.userId,
-        workspaceId: req.workspaceId,
-        deviceId: device.id,
-        action: 'backup.restore',
-        resourceType: 'backup',
-        resourceId: backup.id,
-        status: restoreResult.hasWarnings ? 'warning' : 'success',
-        summary: `Restored backup "${backup.backup_name}" to ${device.name}`,
-        details: {
-          device_name: device.name,
-          device_ip: device.ip_address,
-          backup_name: backup.backup_name,
-          restore_type,
-          restore_method: restoreResult.method,
-          has_warnings: restoreResult.hasWarnings || false,
+        reqMeta: {
+          ipAddress: getClientIp(req),
+          requestId: req.requestId,
         },
-        ipAddress: getClientIp(req),
-        requestId: req.requestId,
       });
 
       console.log(`✅ Configuration restored from backup: ${backup.backup_name}`);
@@ -793,6 +661,12 @@ router.post('/:id/restore', requireRole('admin'), async (req, res) => {
         output: restoreResult.output,
       });
     } catch (restoreError) {
+      if (restoreError.status === 400) {
+        return res.status(400).json({
+          success: false,
+          message: restoreError.message,
+        });
+      }
       console.error('Configuration restore error:', restoreError.message);
 
       let userMessage = 'Failed to restore configuration';
@@ -988,53 +862,20 @@ router.post('/custom', requireRole('operator', 'approver', 'admin'), async (req,
 
     console.log(`💾 Creating custom backup "${backup_name}" for ${device.name}...`);
 
-    const backupResult = await sshService.createFullBackup(device, { config_type: 'both' });
-    if (!backupResult.success) {
-      throw new Error('Failed to create backup');
-    }
-
-    const configHash = crypto
-      .createHash('sha256')
-      .update(backupResult.runningConfig || '')
-      .digest('hex');
-
-    const backup = await ConfigurationBackup.create({
-      device_id: device.id,
-      backup_name,
+    const backup = await BackupService.createDeviceBackup({
+      device,
+      userId: req.userId,
+      workspaceId: req.workspaceId,
+      backupName: backup_name,
       description: description || '',
-      running_config: backupResult.runningConfig,
-      startup_config: backup_type === 'both' ? backupResult.startupConfig : null,
-      backup_type: 'manual',
-      config_type: backup_type,
-      file_size:
-        (backupResult.runningConfigSize || 0) +
-        (backup_type === 'both' ? backupResult.startupConfigSize || 0 : 0),
-      config_hash: configHash,
-      created_by: req.user?.email || 'user',
+      backupType: 'manual',
+      configType: backup_type,
+      createdBy: req.user?.email || 'user',
       tags: ['post-deploy', 'custom'],
-      userId: req.userId,
-      workspaceId: req.workspaceId,
-    });
-
-    invalidateCache(CacheKeys.backups(req.workspaceId));
-
-    await AuditLog.record({
-      userId: req.userId,
-      workspaceId: req.workspaceId,
-      deviceId: device.id,
-      action: 'backup.create',
-      resourceType: 'backup',
-      resourceId: backup.id,
-      status: 'success',
-      summary: `Created custom backup "${backup.backup_name}" for ${device.name}`,
-      details: {
-        device_name: device.name,
-        device_ip: device.ip_address,
-        backup_name: backup.backup_name,
-        config_type: backup.config_type,
+      reqMeta: {
+        ipAddress: getClientIp(req),
+        requestId: req.requestId,
       },
-      ipAddress: getClientIp(req),
-      requestId: req.requestId,
     });
 
     res.status(201).json({

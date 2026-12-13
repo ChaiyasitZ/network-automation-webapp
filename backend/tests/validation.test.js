@@ -216,25 +216,35 @@ describe('Device Validation Schema', () => {
 
   describe('IP address validation', () => {
     test('should accept valid routable/private IPv4 addresses', () => {
-      const validIPs = [
-        '192.168.1.1',
-        '10.0.0.1',
-        '172.16.0.1',
-        '198.51.100.10',
-        '10.255.255.1'
-      ];
-      
-      for (const ip of validIPs) {
-        const device = {
-          name: 'Test',
-          type: 'router',
-          ip_address: ip,
-          username: 'admin',
-          password: 'pass'
-        };
+      const prevCidrs = process.env.ALLOWED_DEVICE_CIDRS;
+      process.env.ALLOWED_DEVICE_CIDRS = '';
+      try {
+        const validIPs = [
+          '192.168.1.1',
+          '10.0.0.1',
+          '172.16.0.1',
+          '198.51.100.10',
+          '10.255.255.1'
+        ];
         
-        const { error } = deviceSchema.validate(device);
-        expect(error).toBeUndefined();
+        for (const ip of validIPs) {
+          const device = {
+            name: 'Test',
+            type: 'router',
+            ip_address: ip,
+            username: 'admin',
+            password: 'pass'
+          };
+          
+          const { error } = deviceSchema.validate(device);
+          expect(error).toBeUndefined();
+        }
+      } finally {
+        if (prevCidrs === undefined) {
+          delete process.env.ALLOWED_DEVICE_CIDRS;
+        } else {
+          process.env.ALLOWED_DEVICE_CIDRS = prevCidrs;
+        }
       }
     });
 

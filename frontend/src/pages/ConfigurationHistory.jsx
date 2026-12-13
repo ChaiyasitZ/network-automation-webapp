@@ -19,6 +19,7 @@ import PageLoader from '../components/PageLoader';
 import Pagination from '../components/Pagination';
 import ConfirmationModal from '../components/ConfirmationModal';
 import VirtualizedCodeViewer from '../components/VirtualizedCodeViewer';
+import PostCheckReportPanel from '../components/configurations/PostCheckReportPanel';
 import { PageHeader, StatusBadge } from '../components/ui';
 import { useResponsive } from '../hooks/useResponsive';
 import { useConfirmation } from '../hooks/useConfirmation';
@@ -54,7 +55,13 @@ function ConfigurationHistory() {
 
   const groupedConfigurations = useMemo(() => {
     const configs = historyQuery.data?.configurations || [];
-    return [...configs].sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
+    const toMs = (val) => {
+      if (typeof val === 'number') return val;
+      if (!val) return 0;
+      const parsed = Date.parse(val);
+      return Number.isNaN(parsed) ? 0 : parsed;
+    };
+    return [...configs].sort((a, b) => toMs(b.created_at) - toMs(a.created_at));
   }, [historyQuery.data]);
 
   // Reset page when filter changes
@@ -293,6 +300,7 @@ function ConfigurationHistory() {
                 { key: 'all', label: 'All', count: groupedConfigurations.length },
                 { key: 'generated', label: 'Generated', count: groupedConfigurations.filter(c => c.status === 'generated').length },
                 { key: 'deployed', label: 'Deployed', count: groupedConfigurations.filter(c => c.status === 'deployed').length },
+                { key: 'rolled_back', label: 'Rolled Back', count: groupedConfigurations.filter(c => c.status === 'rolled_back').length },
                 { key: 'failed', label: 'Failed', count: groupedConfigurations.filter(c => c.status === 'failed').length }
               ].map((filterOption) => (
                 <button
@@ -373,6 +381,19 @@ function ConfigurationHistory() {
                         }`}
                       >
                         {item.approval_status}
+                      </span>
+                    )}
+                    {item.post_check_report && (
+                      <span
+                        className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${
+                          item.post_check_report.passed
+                            ? 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-300'
+                        }`}
+                      >
+                        {item.post_check_report.passed
+                          ? 'Post-Check OK'
+                          : `Post-Check Failed (${item.post_check_report.regressionCount || item.post_check_report.regressions?.length || 1})`}
                       </span>
                     )}
                     <StatusBadge status={item.status} size="sm" dot />
@@ -572,6 +593,11 @@ function ConfigurationHistory() {
                         copyLabel="Copy Config"
                       />
                     </div>
+                  )}
+
+                  {/* Operational Post-Check Report (Milestone 3) */}
+                  {selectedConfig.post_check_report && (
+                    <PostCheckReportPanel report={selectedConfig.post_check_report} />
                   )}
 
                   {/* Error Message */}

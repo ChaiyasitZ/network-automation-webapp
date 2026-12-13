@@ -13,7 +13,12 @@ export const compressionMiddleware = compression({
   threshold: 1024,
   level: 6,
   filter: (req, res) => {
-    if (req.headers['x-no-compression']) {
+    if (
+      req.headers['x-no-compression'] ||
+      req.path?.endsWith('/stream') ||
+      req.headers.accept?.includes('text/event-stream') ||
+      String(res.getHeader('Content-Type') || '').includes('text/event-stream')
+    ) {
       return false;
     }
     return compression.filter(req, res);

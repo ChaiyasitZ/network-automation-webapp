@@ -40,6 +40,8 @@ export function formatDevice(row) {
     layer: row.layer ?? undefined,
     ip_address: row.ip_address,
     ssh_port: row.ssh_port ?? 22,
+    protocol: row.protocol || 'ssh',
+    api_port: row.api_port ?? 443,
     username: row.username,
     password: decryptSecret(row.password),
     enable_password: row.enable_password ? decryptSecret(row.enable_password) : undefined,
@@ -346,6 +348,8 @@ export async function create(data) {
     layer: normalizeLayer(data.type, data.layer),
     ip_address: data.ip_address,
     ssh_port: data.ssh_port ?? 22,
+    protocol: data.protocol || 'ssh',
+    api_port: data.api_port ?? 443,
     username: data.username,
     password: encryptSecret(data.password),
     enable_password: data.enable_password ? encryptSecret(data.enable_password) : null,
@@ -364,7 +368,13 @@ export async function create(data) {
     .select('*')
     .single();
 
-  if (error && (isMissingWorkspaceColumnError(error) || error.message?.includes('allow_legacy_ssh'))) {
+  if (
+    error &&
+    (isMissingWorkspaceColumnError(error) ||
+      error.message?.includes('allow_legacy_ssh') ||
+      error.message?.includes('protocol') ||
+      error.message?.includes('api_port'))
+  ) {
     let fallbackPayload = { ...payload };
     if (isMissingWorkspaceColumnError(error)) {
       warnMissingWorkspaceOnce();
@@ -372,6 +382,8 @@ export async function create(data) {
     }
     if (error.message?.includes('allow_legacy_ssh') || error.code === 'PGRST204' || error.code === '42703') {
       delete fallbackPayload.allow_legacy_ssh;
+      delete fallbackPayload.protocol;
+      delete fallbackPayload.api_port;
     }
     ({ data: created, error } = await supabase
       .from('devices')
@@ -391,6 +403,8 @@ function buildDeviceUpdates(updates) {
     'type',
     'ip_address',
     'ssh_port',
+    'protocol',
+    'api_port',
     'username',
     'password',
     'enable_password',
@@ -447,17 +461,24 @@ export async function updateByIdAndWorkspace(id, workspaceId = 'default', update
 
   if (
     error &&
-    (isMissingWorkspaceColumnError(error) || error.message?.includes('allow_legacy_ssh'))
+    (isMissingWorkspaceColumnError(error) ||
+      error.message?.includes('allow_legacy_ssh') ||
+      error.message?.includes('protocol') ||
+      error.message?.includes('api_port'))
   ) {
     const safeUpdates = { ...dbUpdates };
     const missingWs = isMissingWorkspaceColumnError(error);
     if (missingWs) warnMissingWorkspaceOnce();
     if (
       error.message?.includes('allow_legacy_ssh') ||
+      error.message?.includes('protocol') ||
+      error.message?.includes('api_port') ||
       error.code === 'PGRST204' ||
       error.code === '42703'
     ) {
       delete safeUpdates.allow_legacy_ssh;
+      delete safeUpdates.protocol;
+      delete safeUpdates.api_port;
     }
     let query = supabase.from('devices').update(safeUpdates).eq('id', id);
     if (!missingWs) query = query.eq('workspace_id', workspaceId);

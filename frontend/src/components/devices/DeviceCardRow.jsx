@@ -54,6 +54,14 @@ const DeviceCardRow = memo(function DeviceCardRow({
                 {device.location && (
                   <span className="text-xs text-gray-400">• {device.location}</span>
                 )}
+                {device.protocol === 'restconf' && (
+                  <span
+                    className="text-[11px] px-1.5 py-0.5 rounded bg-purple-100 dark:bg-purple-900/40 text-purple-700 dark:text-purple-300 font-medium"
+                    title={`RFC 8040 RESTCONF over HTTPS port ${device.api_port || 443}`}
+                  >
+                    RESTCONF:{device.api_port || 443}
+                  </span>
+                )}
                 {device.allow_legacy_ssh && (
                   <span
                     className="text-[11px] px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 font-medium"
@@ -83,28 +91,34 @@ const DeviceCardRow = memo(function DeviceCardRow({
                   onClick={() => onTestConnection(device)}
                   disabled={isTesting}
                   className="btn btn-outline-primary btn-sm"
-                  aria-label="Test SSH connection"
+                  aria-label={`Test ${(device.protocol || 'ssh').toUpperCase()} connection`}
                 >
-                  {isTesting ? 'Testing...' : 'Test SSH'}
+                  {isTesting
+                    ? 'Testing...'
+                    : device.protocol === 'restconf'
+                      ? 'Test RESTCONF'
+                      : 'Test SSH'}
                 </button>
-                {device.ssh_status === 'connected' ? (
-                  <button
-                    onClick={() => onSshDisconnect(device)}
-                    disabled={isConnecting}
-                    className="btn btn-warning btn-sm"
-                    aria-label="Disconnect SSH"
-                  >
-                    Disconnect
-                  </button>
-                ) : (
-                  <button
-                    onClick={() => onSshConnect(device)}
-                    disabled={isConnecting}
-                    className="btn btn-success btn-sm"
-                    aria-label="Connect SSH"
-                  >
-                    Connect
-                  </button>
+                {device.protocol !== 'restconf' && (
+                  device.ssh_status === 'connected' ? (
+                    <button
+                      onClick={() => onSshDisconnect(device)}
+                      disabled={isConnecting}
+                      className="btn btn-warning btn-sm"
+                      aria-label="Disconnect SSH"
+                    >
+                      Disconnect
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => onSshConnect(device)}
+                      disabled={isConnecting}
+                      className="btn btn-success btn-sm"
+                      aria-label="Connect SSH"
+                    >
+                      Connect
+                    </button>
+                  )
                 )}
               </>
             )}

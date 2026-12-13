@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "start": "node server.js",
+    "worker": "node workers/runWorker.js",
     "dev": "nodemon server.js",
     "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js --forceExit",
     "test:watch": "node --experimental-vm-modules node_modules/jest/bin/jest.js --watch",
@@ -15,18 +16,21 @@
   "dependencies": {
     "@google/genai": "^3.5.0",
     "@supabase/supabase-js": "^2.120.0",
+    "bullmq": "^6.7.14",
     "compression": "^1.8.1",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.5",
     "dotenv": "^16.3.1",
     "express": "^4.18.2",
-    "express-rate-limit": "^7.1.5",
+    "express-rate-limit": "^8.7.6",
     "helmet": "^7.1.0",
+    "ioredis": "^6.1.1",
     "joi": "^17.13.3",
     "jsonwebtoken": "^9.0.2",
     "node-cache": "^5.1.2",
     "passport": "^0.7.0",
     "passport-google-oauth20": "^2.0.0",
+    "rate-limit-redis": "^6.0.2",
     "ssh2": "^1.15.0"
   },
   "devDependencies": {

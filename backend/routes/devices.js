@@ -3,6 +3,7 @@ import Device from '../models/Device.js';
 import ConfigurationHistory from '../models/ConfigurationHistory.js';
 import AuditLog from '../models/AuditLog.js';
 import sshService from '../services/sshService.js';
+import { getDriverForDevice, listSupportedProtocols } from '../services/drivers/DriverFactory.js';
 import { authenticateToken, requireRole } from '../middleware/auth.js';
 import { getOrSetCache, invalidateCache, CacheKeys } from '../lib/cache.js';
 import { isValidUuid } from '../lib/supabase.js';
@@ -446,7 +447,15 @@ router.get('/:id/status', async (req, res) => {
   }
 });
 
-// POST /api/devices/:id/test - Test SSH connection to device (operator+)
+// GET /api/devices/protocols - List supported transport protocols (viewer+)
+router.get('/protocols', (req, res) => {
+  res.json({
+    success: true,
+    protocols: listSupportedProtocols(),
+  });
+});
+
+// POST /api/devices/:id/test - Test device connectivity via configured protocol driver (SSH / RESTCONF)
 router.post('/:id/test', requireRole('operator', 'approver', 'admin'), async (req, res) => {
   try {
     const { id } = req.params;
@@ -466,11 +475,15 @@ router.post('/:id/test', requireRole('operator', 'approver', 'admin'), async (re
     }
 
     let testResult;
+    let activeProtocol = device.protocol || 'ssh';
     try {
-      testResult = await sshService.testConnection(device);
+      const driver = getDriverForDevice(device);
+      activeProtocol = driver.protocol;
+      testResult = await driver.testConnection(device);
     } catch (error) {
       testResult = {
         success: false,
+        protocol: activeProtocol,
         message: error.message,
       };
     }
@@ -478,7 +491,8 @@ router.post('/:id/test', requireRole('operator', 'approver', 'admin'), async (re
     if (!testResult || typeof testResult !== 'object') {
       testResult = {
         success: false,
-        message: 'SSH service returned invalid response',
+        protocol: activeProtocol,
+        message: 'Device driver returned invalid response',
       };
     }
 
@@ -494,11 +508,13 @@ router.post('/:id/test', requireRole('operator', 'approver', 'admin'), async (re
       console.warn('Failed to update device status:', updateError.message);
     }
 
+    const protoLabel = activeProtocol.toUpperCase();
     res.json({
       success: testResult.success,
+      protocol: activeProtocol,
       message: testResult.success
-        ? 'SSH connection test successful'
-        : 'SSH connection test failed',
+        ? `${protoLabel} connection test successful`
+        : `${protoLabel} connection test failed`,
       connectionTest: testResult,
       deviceStatus: newStatus,
     });
