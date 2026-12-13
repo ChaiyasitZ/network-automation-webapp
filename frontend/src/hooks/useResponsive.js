@@ -35,28 +35,28 @@ export function useResponsive() {
     };
   }, []);
 
-  // Get items per page based on screen height
+  // Get items per page tuned for 10-30+ device fleets (avoids 3-row pagination on 125%-scaled Windows laptops)
   const getItemsPerPage = useCallback((type = 'default') => {
     const itemsConfig = {
       list: {
-        notebook: 3,
-        desktop: 5,
-        large: 7,
+        notebook: 10,
+        desktop: 12,
+        large: 15,
       },
       grid: {
-        notebook: 3,
-        desktop: 6,
-        large: 9,
+        notebook: 9,
+        desktop: 12,
+        large: 15,
       },
       dashboard: {
-        notebook: 8,
-        desktop: 12,
-        large: 16,
+        notebook: 12,
+        desktop: 16,
+        large: 24,
       },
       default: {
-        notebook: 4,
-        desktop: 5,
-        large: 6,
+        notebook: 10,
+        desktop: 12,
+        large: 15,
       }
     };
 

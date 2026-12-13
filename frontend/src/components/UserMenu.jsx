@@ -2,33 +2,45 @@ import { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
+import { useLanguage } from '../i18n/languageContextValue';
 import { ROLE_META, normalizeRole } from '../utils/rbac';
 import { 
   LogOutIcon,
   ChevronDownIcon,
   SunIcon,
-  MoonIcon
+  MoonIcon,
+  Languages
 } from 'lucide-react';
 
 function UserMenu({ collapsed = false }) {
   const navigate = useNavigate();
   const { user, role, logout, isAuthenticated } = useAuth();
   const { isDark, toggleTheme } = useTheme();
+  const { language, setLanguage, t } = useLanguage();
   const [isOpen, setIsOpen] = useState(false);
   const menuRef = useRef(null);
 
   const normalizedRole = normalizeRole(role || user?.role);
   const roleMeta = ROLE_META[normalizedRole] || ROLE_META.viewer;
 
-  // Close menu when clicking outside
+  // Close menu on outside click or Escape key
   useEffect(() => {
     const handleClickOutside = (event) => {
       if (menuRef.current && !menuRef.current.contains(event.target)) {
         setIsOpen(false);
       }
     };
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        setIsOpen(false);
+      }
+    };
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
   }, []);
 
   if (!isAuthenticated || !user) {
@@ -54,8 +66,11 @@ function UserMenu({ collapsed = false }) {
     <div className="relative" ref={menuRef}>
       {/* User Button */}
       <button
+        type="button"
         onClick={() => setIsOpen(!isOpen)}
-        className={`flex items-center gap-2 p-2 rounded-xl hover:bg-gray-100 dark:hover:bg-gray-700/50 transition-all duration-200 w-full ${
+        aria-expanded={isOpen}
+        aria-haspopup="menu"
+        className={`flex items-center gap-2 p-2 rounded-xl hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-all duration-200 w-full focus:outline-none focus:ring-2 focus:ring-blue-500 ${
           collapsed ? 'justify-center' : ''
         }`}
       >
@@ -130,14 +145,52 @@ function UserMenu({ collapsed = false }) {
             </div>
           </div>
 
+          {/* Language Toggle */}
+          <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800">
+            <div className="flex items-center justify-between gap-4">
+              <span className="text-sm font-medium text-slate-700 dark:text-slate-300 inline-flex items-center gap-1.5">
+                <Languages className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                {t('common.language')}
+              </span>
+              <div className="inline-flex rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5 text-xs font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setLanguage('en')}
+                  aria-pressed={language === 'en'}
+                  className={`px-2 py-1 rounded-md transition-colors ${
+                    language === 'en'
+                      ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-sm'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  EN
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLanguage('th')}
+                  aria-pressed={language === 'th'}
+                  className={`px-2 py-1 rounded-md transition-colors ${
+                    language === 'th'
+                      ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-sm'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  ไทย
+                </button>
+              </div>
+            </div>
+          </div>
+
           {/* Theme Toggle */}
-          <div className="px-4 py-3 border-b border-gray-100 dark:border-gray-700">
+          <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800">
             <div className="flex items-center justify-between">
-              <span className="text-sm font-medium text-gray-700 dark:text-gray-300">Theme</span>
+              <span className="text-sm font-medium text-slate-700 dark:text-slate-300">{t('common.theme')}</span>
               <button
+                type="button"
                 onClick={toggleTheme}
-                className={`relative inline-flex h-8 w-16 items-center rounded-full transition-colors duration-300 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 dark:focus:ring-offset-gray-800 ${
-                  isDark ? 'bg-gray-700' : 'bg-gray-200'
+                aria-label={isDark ? t('nav.switchToLight') : t('nav.switchToDark')}
+                className={`relative inline-flex h-8 w-16 items-center rounded-full transition-colors duration-300 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 dark:focus:ring-offset-slate-800 ${
+                  isDark ? 'bg-slate-700' : 'bg-slate-200'
                 }`}
               >
                 <span
@@ -146,7 +199,7 @@ function UserMenu({ collapsed = false }) {
                   }`}
                 >
                   {isDark ? (
-                    <MoonIcon className="h-4 w-4 text-gray-700" />
+                    <MoonIcon className="h-4 w-4 text-slate-700" />
                   ) : (
                     <SunIcon className="h-4 w-4 text-amber-500" />
                   )}
@@ -158,11 +211,12 @@ function UserMenu({ collapsed = false }) {
           {/* Logout */}
           <div className="p-2">
             <button
+              type="button"
               onClick={handleLogout}
-              className="flex items-center gap-3 w-full px-3 py-2.5 text-sm font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-xl transition-colors"
+              className="flex items-center gap-3 w-full px-3 py-2.5 text-sm font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-xl transition-colors"
             >
               <LogOutIcon className="w-5 h-5" />
-              Sign out
+              {t('common.signOut')}
             </button>
           </div>
         </div>

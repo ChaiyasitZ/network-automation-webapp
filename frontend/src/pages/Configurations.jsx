@@ -12,6 +12,7 @@ import {
   ShieldCheck,
   Sparkles,
   FileCode2,
+  Languages,
 } from 'lucide-react';
 import ConfirmationModal from '../components/ConfirmationModal';
 import ConfigProgressModal from '../components/ConfigProgressModal';
@@ -29,6 +30,7 @@ import {
   useInvalidateNetworkQueries,
 } from '../hooks/useApiQueries';
 import { useAuth } from '../context/AuthContext';
+import { useLanguage } from '../i18n/languageContextValue';
 import { canDeployConfiguration } from '../utils/rbac';
 import { validateConfigPrompt, getValidationErrorMessage } from '../utils/promptValidator';
 
@@ -54,6 +56,7 @@ function Configurations() {
   const formStyles = getFormStyles();
   const { invalidateConfigurations, invalidateBackups, invalidateAuditLogs } = useInvalidateNetworkQueries();
   const { role, policy, can } = useAuth();
+  const { t } = useLanguage();
   const canGenerate = can('configs:generate');
   const canEditConfig = can('configs:edit');
   const canDryRun = can('configs:dry_run');
@@ -993,8 +996,8 @@ function Configurations() {
     <div className="space-y-4">
       {/* Header */}
       <PageHeader
-        title="Gemini Configuration Generator"
-        subtitle="Generate Cisco CLI configurations using Google Gemini AI and deploy over SSH"
+        title={t('configurations.title')}
+        subtitle={t('configurations.subtitle')}
         icon={BrainCircuitIcon}
         iconColor="purple"
         actions={
@@ -1005,7 +1008,7 @@ function Configurations() {
             className="btn btn-secondary btn-md"
           >
             <RefreshCwIcon className={`h-4 w-4 mr-2 ${devicesLoading ? 'animate-spin' : ''}`} />
-            Refresh
+            {t('common.refresh')}
           </button>
         }
       />
@@ -1014,14 +1017,18 @@ function Configurations() {
         {/* Generation Form */}
         <div className="card">
           <div className="card-header flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-base font-semibold text-gray-900 dark:text-white">
-              Generate CLI Configuration
+            <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+              {t('configurations.formTitle')}
             </h2>
-            <div className="inline-flex rounded-lg bg-gray-100 dark:bg-gray-700/80 p-0.5 text-xs">
+            <div
+              role="tablist"
+              aria-label="Configuration generation mode"
+              className="inline-flex rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5 text-xs"
+            >
               {[
-                { id: 'freeform', label: 'Freeform AI', icon: BrainCircuitIcon },
-                { id: 'template-ai', label: 'Template AI', icon: Sparkles },
-                { id: 'template', label: 'Golden Template', icon: FileCode2 },
+                { id: 'freeform', label: t('configurations.modeFreeform'), icon: BrainCircuitIcon },
+                { id: 'template-ai', label: t('configurations.modeTemplateAi'), icon: Sparkles },
+                { id: 'template', label: t('configurations.modeGolden'), icon: FileCode2 },
               ].map((tab) => {
                 const TabIcon = tab.icon;
                 const active = generationMode === tab.id;
@@ -1029,14 +1036,16 @@ function Configurations() {
                   <button
                     key={tab.id}
                     type="button"
+                    role="tab"
+                    aria-selected={active}
                     onClick={() => {
                       setGenerationMode(tab.id);
                       setGenerationError(null);
                     }}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-medium transition-colors ${
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500 ${
                       active
-                        ? 'bg-white dark:bg-gray-900 text-blue-600 dark:text-blue-400 shadow-sm'
-                        : 'text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white'
+                        ? 'bg-white dark:bg-slate-950 text-blue-600 dark:text-blue-400 shadow-sm'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
                     <TabIcon className="h-3.5 w-3.5" />
@@ -1170,33 +1179,31 @@ function Configurations() {
               {generationMode !== 'template' && (
                 <div>
                   <div className="flex items-center justify-between mb-2">
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                    <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
                       {generationMode === 'template-ai'
-                        ? 'Natural Language Parameters (Gemini extracts JSON → Golden Template)'
-                        : 'Configuration Prompt'}
+                        ? t('configurations.templateAiPromptLabel')
+                        : t('configurations.promptLabel')}
                     </label>
                     <button
                       type="button"
                       onClick={handleTranslatePrompt}
                       disabled={!prompt.trim() || isTranslating}
-                      className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-all duration-200 ${
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-lg border transition-colors ${
                         !prompt.trim() || isTranslating
-                          ? 'bg-gray-100 dark:bg-gray-700 text-gray-400 dark:text-gray-500 cursor-not-allowed'
-                          : 'bg-gradient-to-r from-blue-500 to-purple-500 text-white hover:from-blue-600 hover:to-purple-600 shadow-sm hover:shadow'
+                          ? 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-400 dark:text-slate-500 cursor-not-allowed'
+                          : 'bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
                       }`}
-                      title={promptLanguage === 'en' ? 'Translate to Thai' : 'Translate to English'}
+                      title={promptLanguage === 'en' ? t('configurations.translateToThai') : t('configurations.translateToEnglish')}
                     >
                       {isTranslating ? (
                         <>
-                          <div className="animate-spin h-3 w-3 border-2 border-white border-t-transparent rounded-full"></div>
-                          Translating...
+                          <div className="animate-spin h-3 w-3 border-2 border-current border-t-transparent rounded-full" />
+                          <span>...</span>
                         </>
                       ) : (
                         <>
-                          <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5h12M9 3v2m1.048 9.5A18.022 18.022 0 016.412 9m6.088 9h7M11 21l5-10 5 10M12.751 5C11.783 10.77 8.07 15.61 3 18.129" />
-                          </svg>
-                          {promptLanguage === 'en' ? '🇺🇸 → 🇹🇭' : '🇹🇭 → 🇺🇸'}
+                          <Languages className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                          <span>{promptLanguage === 'en' ? 'EN → TH' : 'TH → EN'}</span>
                         </>
                       )}
                     </button>
@@ -1218,8 +1225,8 @@ function Configurations() {
                       minLength={generationMode === 'template-ai' ? 5 : 10}
                     />
                     {prompt && (
-                      <span className="absolute bottom-2 right-2 text-xs text-gray-400">
-                        {promptLanguage === 'en' ? '🇺🇸' : '🇹🇭'}
+                      <span className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-mono font-semibold text-slate-600 dark:text-slate-400">
+                        {promptLanguage.toUpperCase()}
                       </span>
                     )}
                   </div>

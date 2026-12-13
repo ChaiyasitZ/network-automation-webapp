@@ -11,8 +11,10 @@ import PageLoader from '../components/PageLoader';
 import VirtualizedCodeViewer from '../components/VirtualizedCodeViewer';
 import { PageHeader, StatusBadge, DataTable } from '../components/ui';
 import { useAuditLogsQuery } from '../hooks/useApiQueries';
+import { useLanguage } from '../i18n/languageContextValue';
 
 function AuditLogs() {
+  const { t } = useLanguage();
   const [statusFilter, setStatusFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [offset, setOffset] = useState(0);
@@ -237,8 +239,8 @@ function AuditLogs() {
     <div className="space-y-4">
       {/* Header */}
       <PageHeader
-        title="Audit Logs"
-        subtitle="Immutable record of device actions, configuration deployments, rollbacks, and auth events"
+        title={t('audit.title')}
+        subtitle={t('audit.subtitle')}
         icon={ShieldCheck}
         iconColor="indigo"
         actions={
@@ -249,7 +251,7 @@ function AuditLogs() {
             className="btn btn-secondary btn-md"
           >
             <RefreshCw className={`h-4 w-4 mr-2 ${loading ? 'animate-spin' : ''}`} />
-            Refresh
+            {t('common.refresh')}
           </button>
         }
       />

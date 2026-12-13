@@ -14,6 +14,7 @@ import PageLoader from '../components/PageLoader';
 import ConfirmationModal from '../components/ConfirmationModal';
 import { PageHeader, StatusBadge } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
+import { useLanguage } from '../i18n/languageContextValue';
 import { useConfirmation } from '../hooks/useConfirmation';
 import { useWorkspaceUsersQuery, useInvalidateNetworkQueries } from '../hooks/useApiQueries';
 import { VALID_ROLES, ROLE_META, normalizeRole } from '../utils/rbac';
@@ -27,6 +28,7 @@ const PERMISSION_MATRIX = [
 
 function UserManagement() {
   const { user: currentUser, fetchUser } = useAuth();
+  const { t } = useLanguage();
   const { confirmationState, showConfirmation } = useConfirmation();
   const { invalidateUsers, invalidateAuditLogs } = useInvalidateNetworkQueries();
   const [busyUserId, setBusyUserId] = useState(null);
@@ -125,8 +127,8 @@ function UserManagement() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Team & Roles"
-        subtitle={`Manage workspace members, RBAC roles, and session access (workspace: ${workspaceId})`}
+        title={t('users.title')}
+        subtitle={`${t('users.subtitle')} (${workspaceId})`}
         icon={Users}
         iconColor="purple"
         actions={
@@ -137,7 +139,7 @@ function UserManagement() {
             className="btn btn-secondary btn-md"
           >
             <RefreshCw className={`h-4 w-4 mr-2 ${usersQuery.isFetching ? 'animate-spin' : ''}`} />
-            Refresh
+            {t('common.refresh')}
           </button>
         }
       />

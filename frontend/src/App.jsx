@@ -49,7 +49,7 @@ function AuthenticatedLayout({
   const { can } = useAuth();
 
   return (
-    <div className="flex min-h-screen bg-gray-50 dark:bg-gray-950 w-full transition-colors duration-300">
+    <div className="flex min-h-screen bg-slate-50 dark:bg-slate-950 w-full transition-colors duration-200">
       <Sidebar 
         connectionStatus={connectionStatus} 
         isCollapsed={sidebarCollapsed}
@@ -148,31 +148,32 @@ function AppContent() {
         <Route path="*" element={<Suspense fallback={<PageLoader />}><NotFound /></Suspense>} />
       </Routes>
       
-      {/* Toast Notifications */}
+      {/* Toast Notifications — High-contrast NOC Slate surface so icons never blend into background */}
       <Toaster
         position="top-right"
         toastOptions={{
           duration: 4000,
           style: {
-            background: '#363636',
-            color: '#fff',
-            borderRadius: '8px',
+            background: '#0f172a',
+            color: '#f8fafc',
+            border: '1px solid #334155',
+            borderRadius: '10px',
             padding: '12px 16px',
             fontSize: '14px',
             fontWeight: '500',
-            boxShadow: '0 10px 25px rgba(0, 0, 0, 0.1), 0 4px 6px rgba(0, 0, 0, 0.05)',
+            boxShadow: '0 10px 25px rgba(0, 0, 0, 0.25), 0 4px 6px rgba(0, 0, 0, 0.15)',
           },
           success: {
-            iconTheme: { primary: '#10b981', secondary: '#fff' },
-            style: { background: '#059669' },
+            iconTheme: { primary: '#10b981', secondary: '#0f172a' },
+            style: { background: '#0f172a', borderColor: '#059669' },
           },
           error: {
-            iconTheme: { primary: '#ef4444', secondary: '#fff' },
-            style: { background: '#dc2626' },
+            iconTheme: { primary: '#fb7185', secondary: '#0f172a' },
+            style: { background: '#0f172a', borderColor: '#e11d48' },
           },
           loading: {
-            iconTheme: { primary: '#3b82f6', secondary: '#fff' },
-            style: { background: '#2563eb' },
+            iconTheme: { primary: '#60a5fa', secondary: '#0f172a' },
+            style: { background: '#0f172a', borderColor: '#2563eb' },
           },
         }}
       />

@@ -14,14 +14,14 @@ export default {
         mono: ['JetBrains Mono', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'Monaco', 'Consolas', 'monospace'],
       },
       fontSize: {
-        'xs': ['0.8125rem', { lineHeight: '1.5' }],   // 13px
-        'sm': ['0.9375rem', { lineHeight: '1.5' }],   // 15px
-        'base': ['1rem', { lineHeight: '1.6' }],       // 16px
-        'lg': ['1.125rem', { lineHeight: '1.5' }],     // 18px
-        'xl': ['1.25rem', { lineHeight: '1.4' }],      // 20px
-        '2xl': ['1.5rem', { lineHeight: '1.35' }],     // 24px
-        '3xl': ['1.875rem', { lineHeight: '1.3' }],    // 30px
-        '4xl': ['2.25rem', { lineHeight: '1.25' }],    // 36px
+        'xs': ['0.75rem', { lineHeight: '1.45' }],     // 12px — standard metadata / badges
+        'sm': ['0.875rem', { lineHeight: '1.5' }],     // 14px — standard UI body / controls
+        'base': ['1rem', { lineHeight: '1.55' }],      // 16px — section headings / body large
+        'lg': ['1.125rem', { lineHeight: '1.45' }],    // 18px
+        'xl': ['1.25rem', { lineHeight: '1.35' }],     // 20px — compact enterprise page title
+        '2xl': ['1.5rem', { lineHeight: '1.3' }],      // 24px
+        '3xl': ['1.875rem', { lineHeight: '1.25' }],   // 30px
+        '4xl': ['2.25rem', { lineHeight: '1.2' }],     // 36px
       },
       colors: {
         primary: {

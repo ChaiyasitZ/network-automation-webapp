@@ -32,6 +32,7 @@ import {
   useInvalidateNetworkQueries,
 } from '../hooks/useApiQueries';
 import { useAuth } from '../context/AuthContext';
+import { useLanguage } from '../i18n/languageContextValue';
 
 const INITIAL_PROGRESS = {
   step: 'connect',
@@ -86,6 +87,7 @@ function BackupManagement() {
   const { confirmationState, showConfirmation } = useConfirmation();
   const { invalidateBackups, invalidateAuditLogs } = useInvalidateNetworkQueries();
   const { can } = useAuth();
+  const { t } = useLanguage();
   const canCreateBackup = can('backups:create');
   const canRestoreBackup = can('backups:restore');
   const canDeleteBackup = can('backups:delete');
@@ -146,15 +148,20 @@ function BackupManagement() {
     });
     setShowProgressModal(true);
 
-    const simulateProgress = async () => {
-      const steps = ['connect', 'authenticate', 'running', 'startup', 'save'];
-      for (let i = 0; i < steps.length - 1; i++) {
-        await new Promise((resolve) => setTimeout(resolve, 800 + Math.random() * 400));
-        setBackupProgress((prev) => ({ ...prev, step: steps[i + 1] }));
+    const progressSteps = ['authenticate', 'running', 'startup', 'save'];
+    let stepIndex = 0;
+    const progressTimer = setInterval(() => {
+      if (stepIndex < progressSteps.length) {
+        const nextStep = progressSteps[stepIndex++];
+        setBackupProgress((prev) =>
+          prev.step === 'complete' || prev.step === 'error'
+            ? prev
+            : { ...prev, step: nextStep }
+        );
+      } else {
+        clearInterval(progressTimer);
       }
-    };
-
-    const progressPromise = simulateProgress();
+    }, 900);
 
     try {
       await axios.post('/backups', {
@@ -163,12 +170,13 @@ function BackupManagement() {
         config_type: backupForm.config_type,
       });
 
-      await progressPromise;
+      clearInterval(progressTimer);
       setBackupProgress((prev) => ({ ...prev, step: 'complete' }));
       setBackupForm(INITIAL_BACKUP_FORM);
 
       await Promise.all([invalidateBackups(), invalidateAuditLogs()]);
     } catch (error) {
+      clearInterval(progressTimer);
       console.error('❌ Error creating backup:', error);
       const errorMessage = error.response?.data?.message || error.message || 'Failed to create backup';
       setBackupProgress((prev) => ({
@@ -177,6 +185,7 @@ function BackupManagement() {
         error: errorMessage,
       }));
     } finally {
+      clearInterval(progressTimer);
       creatingRef.current = false;
       setCreating(false);
     }
@@ -381,8 +390,8 @@ function BackupManagement() {
     <div className="space-y-6">
       {/* Header */}
       <PageHeader
-        title="Backup Management"
-        subtitle="Create, restore, and manage device configuration backups"
+        title={t('backups.title')}
+        subtitle={t('backups.subtitle')}
         icon={HardDriveDownloadIcon}
         iconColor="orange"
         actions={
@@ -395,7 +404,7 @@ function BackupManagement() {
               className="btn btn-secondary btn-md"
             >
               <GitCompare className="h-4 w-4 mr-2" />
-              Compare
+              {t('backups.compareBackups')}
             </button>
             {canCreateBackup && (
               <button
@@ -404,7 +413,7 @@ function BackupManagement() {
                 className="btn btn-primary btn-md"
               >
                 <PlusIcon className="h-4 w-4 mr-2" />
-                Add Backup
+                {t('backups.createBackup')}
               </button>
             )}
             <button
@@ -414,7 +423,7 @@ function BackupManagement() {
               className="btn btn-secondary btn-md"
             >
               <RefreshCwIcon className={`h-4 w-4 mr-2 ${refreshing ? 'animate-spin' : ''}`} />
-              Refresh
+              {t('common.refresh')}
             </button>
           </>
         }

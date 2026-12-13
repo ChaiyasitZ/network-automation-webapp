@@ -14,6 +14,7 @@ import {
 import DeviceIcon from '../components/DeviceIcon';
 import { PageHeader, StatusBadge } from '../components/ui';
 import { useResponsive } from '../hooks/useResponsive';
+import { useLanguage } from '../i18n/languageContextValue';
 import {
   useDevicesQuery,
   useDeviceStatsQuery,
@@ -24,6 +25,7 @@ import {
 function Dashboard() {
   const navigate = useNavigate();
   const { getItemsPerPage, getSpacing } = useResponsive();
+  const { t } = useLanguage();
   const maxDevices = getItemsPerPage('dashboard');
   const spacing = getSpacing();
 
@@ -137,8 +139,8 @@ function Dashboard() {
     <div className="space-y-4">
       {/* Header */}
       <PageHeader
-        title="Dashboard"
-        subtitle="Overview of your Network Management Platform"
+        title={t('dashboard.title')}
+        subtitle={t('dashboard.subtitle')}
         icon={LayoutDashboardIcon}
         iconColor="blue"
         actions={
@@ -149,7 +151,7 @@ function Dashboard() {
             disabled={loading}
           >
             <RefreshCwIcon className={`h-4 w-4 mr-1.5 ${loading ? 'animate-spin' : ''}`} />
-            Refresh
+            {t('common.refresh')}
           </button>
         }
       />
@@ -159,9 +161,9 @@ function Dashboard() {
         <div className="stat-card py-3 stagger-item" style={{ '--stagger-index': 0 }}>
           <div className="flex items-center justify-between">
             <div>
-              <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Total Devices</p>
-              <p className="text-xl font-bold text-gray-900 dark:text-white tabular-nums">{stats.totalDevices}</p>
-              <p className="text-xs text-gray-500 dark:text-gray-400 tabular-nums">{stats.routers} routers • {stats.switches} switches</p>
+              <p className="text-xs font-medium text-slate-600 dark:text-slate-400">{t('dashboard.totalDevices')}</p>
+              <p className="text-xl font-bold text-slate-900 dark:text-white tabular-nums">{stats.totalDevices}</p>
+              <p className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">{stats.routers} routers • {stats.switches} switches</p>
             </div>
             <div className="stat-icon-blue">
               <ServerIcon className="h-5 w-5" />
@@ -172,10 +174,10 @@ function Dashboard() {
         <div className="stat-card py-3 stagger-item" style={{ '--stagger-index': 1 }}>
           <div className="flex items-center justify-between">
             <div>
-              <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Device Status</p>
-              <p className="text-xl font-bold text-green-600 dark:text-green-400 tabular-nums">{stats.activeDevices} Active</p>
-              <p className="text-xs text-gray-500 dark:text-gray-400 tabular-nums">
-                {stats.inactiveDevices > 0 ? `${stats.inactiveDevices} inactive` : 'All online'}
+              <p className="text-xs font-medium text-slate-600 dark:text-slate-400">{t('dashboard.deviceStatus')}</p>
+              <p className="text-xl font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">{stats.activeDevices} Active</p>
+              <p className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">
+                {stats.inactiveDevices > 0 ? `${stats.inactiveDevices} inactive` : t('dashboard.allOnline')}
               </p>
             </div>
             <div className="stat-icon-green">
@@ -187,8 +189,8 @@ function Dashboard() {
         <div className="stat-card py-3 stagger-item" style={{ '--stagger-index': 2 }}>
           <div className="flex items-center justify-between">
             <div>
-              <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Configurations</p>
-              <p className="text-xl font-bold text-gray-900 dark:text-white tabular-nums">{stats.totalConfigurations}</p>
+              <p className="text-xs font-medium text-slate-600 dark:text-slate-400">{t('dashboard.configurations')}</p>
+              <p className="text-xl font-bold text-slate-900 dark:text-white tabular-nums">{stats.totalConfigurations}</p>
             </div>
             <div className="stat-icon-purple">
               <CogIcon className="h-5 w-5" />
@@ -199,9 +201,9 @@ function Dashboard() {
         <div className="stat-card py-3 stagger-item" style={{ '--stagger-index': 3 }}>
           <div className="flex items-center justify-between">
             <div>
-              <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Backups</p>
-              <p className="text-xl font-bold text-gray-900 dark:text-white tabular-nums">{backupStats.totalBackups}</p>
-              <p className="text-xs text-gray-500 dark:text-gray-400 tabular-nums">{backupStats.restorePoints} restore points</p>
+              <p className="text-xs font-medium text-slate-600 dark:text-slate-400">{t('dashboard.backups')}</p>
+              <p className="text-xl font-bold text-slate-900 dark:text-white tabular-nums">{backupStats.totalBackups}</p>
+              <p className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">{backupStats.restorePoints} restore points</p>
             </div>
             <div className="stat-icon-orange">
               <ArchiveIcon className="h-5 w-5" />
@@ -214,8 +216,8 @@ function Dashboard() {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         {/* Device Health - Left Side (2 columns) */}
         <div className="lg:col-span-2 card">
-          <div className="card-header py-2 flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-gray-900 dark:text-white">Device Health</h3>
+          <div className="card-header py-2.5 flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-white">{t('dashboard.deviceHealth')}</h3>
             <div className="flex items-center gap-3 text-xs text-gray-600 dark:text-gray-400">
               <span className="flex items-center gap-1"><span className="w-2 h-2 bg-green-500 rounded-full"></span> Active</span>
               <span className="flex items-center gap-1"><span className="w-2 h-2 bg-red-500 rounded-full"></span> Inactive</span>
@@ -280,21 +282,21 @@ function Dashboard() {
 
         {/* Quick Actions - Right Side (1 column) */}
         <div className="card">
-          <div className="card-header py-2">
-            <h3 className="text-sm font-semibold text-gray-900 dark:text-white">Quick Actions</h3>
+          <div className="card-header py-2.5">
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-white">{t('dashboard.quickActions')}</h3>
           </div>
           <div className="p-3 space-y-1.5">
-            <Link to="/devices" className="flex items-center gap-2 p-2 rounded-lg bg-blue-50 dark:bg-blue-900/30 hover:bg-blue-100 dark:hover:bg-blue-900/50 border border-blue-100 dark:border-blue-800 transition-all duration-200 ease-out hover:-translate-y-0.5 hover:shadow-sm active:scale-[0.98]">
+            <Link to="/devices" className="flex items-center gap-2 p-2.5 rounded-lg bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 dark:hover:bg-blue-950/70 border border-blue-200/70 dark:border-blue-900 transition-all duration-200 ease-out hover:-translate-y-0.5 hover:shadow-sm active:scale-[0.98]">
               <ServerIcon className="h-4 w-4 text-blue-600 dark:text-blue-400" />
-              <span className="text-xs font-medium text-blue-900 dark:text-blue-200">Manage Devices</span>
+              <span className="text-xs font-medium text-blue-900 dark:text-blue-200">{t('dashboard.manageDevices')}</span>
             </Link>
-            <Link to="/configurations" className="flex items-center gap-2 p-2 rounded-lg bg-purple-50 dark:bg-purple-900/30 hover:bg-purple-100 dark:hover:bg-purple-900/50 border border-purple-100 dark:border-purple-800 transition-all duration-200 ease-out hover:-translate-y-0.5 hover:shadow-sm active:scale-[0.98]">
-              <CogIcon className="h-4 w-4 text-purple-600 dark:text-purple-400" />
-              <span className="text-xs font-medium text-purple-900 dark:text-purple-200">Generate Config</span>
+            <Link to="/configurations" className="flex items-center gap-2 p-2.5 rounded-lg bg-violet-50 dark:bg-violet-950/40 hover:bg-violet-100 dark:hover:bg-violet-950/70 border border-violet-200/70 dark:border-violet-900 transition-all duration-200 ease-out hover:-translate-y-0.5 hover:shadow-sm active:scale-[0.98]">
+              <CogIcon className="h-4 w-4 text-violet-600 dark:text-violet-400" />
+              <span className="text-xs font-medium text-violet-900 dark:text-violet-200">{t('dashboard.generateConfig')}</span>
             </Link>
-            <Link to="/backups" className="flex items-center gap-2 p-2 rounded-lg bg-orange-50 dark:bg-orange-900/30 hover:bg-orange-100 dark:hover:bg-orange-900/50 border border-orange-100 dark:border-orange-800 transition-all duration-200 ease-out hover:-translate-y-0.5 hover:shadow-sm active:scale-[0.98]">
+            <Link to="/backups" className="flex items-center gap-2 p-2.5 rounded-lg bg-orange-50 dark:bg-orange-950/40 hover:bg-orange-100 dark:hover:bg-orange-950/70 border border-orange-200/70 dark:border-orange-900 transition-all duration-200 ease-out hover:-translate-y-0.5 hover:shadow-sm active:scale-[0.98]">
               <ArchiveIcon className="h-4 w-4 text-orange-600 dark:text-orange-400" />
-              <span className="text-xs font-medium text-orange-900 dark:text-orange-200">Backup Management</span>
+              <span className="text-xs font-medium text-orange-900 dark:text-orange-200">{t('dashboard.backupManagement')}</span>
             </Link>
           </div>
         </div>
@@ -302,9 +304,9 @@ function Dashboard() {
 
       {/* Recent Configurations */}
       <div className="card">
-        <div className="card-header py-2 flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-gray-900 dark:text-white">Recent Configurations</h3>
-          <Link to="/configuration-history" className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300">View All →</Link>
+        <div className="card-header py-2.5 flex items-center justify-between">
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-white">{t('dashboard.recentConfigurations')}</h3>
+          <Link to="/configuration-history" className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300">{t('dashboard.viewAll')}</Link>
         </div>
         <div className="card-body py-2">
           {stats.recentConfigurations.length === 0 ? (

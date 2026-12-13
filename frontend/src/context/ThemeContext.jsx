@@ -4,12 +4,11 @@ const ThemeContext = createContext();
 
 export function ThemeProvider({ children }) {
   const [isDark, setIsDark] = useState(() => {
-    // Check localStorage first, then system preference
+    // Default to Dark NOC Professional mode unless the user explicitly chose light mode
     const saved = localStorage.getItem('theme');
-    if (saved) {
-      return saved === 'dark';
-    }
-    return window.matchMedia('(prefers-color-scheme: dark)').matches;
+    if (saved === 'light') return false;
+    if (saved === 'dark') return true;
+    return true;
   });
 
   useEffect(() => {

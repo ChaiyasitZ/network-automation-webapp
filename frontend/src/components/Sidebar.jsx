@@ -13,28 +13,31 @@ import {
   ChevronLeft,
   Sun,
   Moon,
-  Search
+  Search,
+  Languages
 } from 'lucide-react';
 import { useTheme } from '../context/ThemeContext';
+import { useLanguage } from '../i18n/languageContextValue';
 import { useAuth } from '../context/AuthContext';
 import UserMenu from './UserMenu';
 
 const baseNavigation = [
-  { name: 'Dashboard', href: '/dashboard', icon: LayoutDashboardIcon },
-  { name: 'Devices', href: '/devices', icon: ServerIcon },
-  { name: 'Configurations', href: '/configurations', icon: BrainCircuitIcon },
-  { name: 'History', href: '/configuration-history', icon: ClockIcon },
-  { name: 'Backups', href: '/backups', icon: HardDriveDownloadIcon },
-  { name: 'Audit Logs', href: '/audit-logs', icon: ShieldCheck },
+  { key: 'nav.dashboard', href: '/dashboard', icon: LayoutDashboardIcon },
+  { key: 'nav.devices', href: '/devices', icon: ServerIcon },
+  { key: 'nav.configurations', href: '/configurations', icon: BrainCircuitIcon },
+  { key: 'nav.history', href: '/configuration-history', icon: ClockIcon },
+  { key: 'nav.backups', href: '/backups', icon: HardDriveDownloadIcon },
+  { key: 'nav.auditLogs', href: '/audit-logs', icon: ShieldCheck },
 ];
 
 function Sidebar({ connectionStatus = { backend: 'checking', database: 'checking', version: null }, isCollapsed = false, onToggleCollapse, onOpenCommandPalette }) {
   const location = useLocation();
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const { isDark, toggleTheme } = useTheme();
+  const { language, toggleLanguage, t } = useLanguage();
   const { can } = useAuth();
   const navigation = can('users:manage')
-    ? [...baseNavigation, { name: 'Team & Roles', href: '/users', icon: Users }]
+    ? [...baseNavigation, { key: 'nav.teamRoles', href: '/users', icon: Users }]
     : baseNavigation;
 
   const getStatusDisplay = (status) => {
@@ -71,13 +74,13 @@ function Sidebar({ connectionStatus = { backend: 'checking', database: 'checking
   return (
     <>
       {/* Top Navigation Bar for Mobile/Tablet */}
-      <nav className="lg:hidden fixed top-0 left-0 right-0 z-50 bg-white dark:bg-gray-900 shadow-sm border-b border-gray-200 dark:border-gray-700" aria-label="Mobile navigation">
+      <nav className="lg:hidden fixed top-0 left-0 right-0 z-50 bg-white dark:bg-slate-900 shadow-sm border-b border-slate-200 dark:border-slate-800" aria-label="Mobile navigation">
         <div className="flex items-center justify-between px-4 py-3">
           {/* Left side - Hamburger menu and logo */}
           <div className="flex items-center space-x-3">
             <button
               onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
-              className="p-2 rounded-md text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-colors duration-200"
+              className="p-2 rounded-md text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-colors duration-200"
               aria-label="Toggle menu"
             >
               {isMobileMenuOpen ? (
@@ -89,17 +92,17 @@ function Sidebar({ connectionStatus = { backend: 'checking', database: 'checking
             
             <Link to="/" className="flex items-center space-x-2" onClick={() => setIsMobileMenuOpen(false)}>
               <img src="/logo.png" alt="Network Management Platform" className="h-8 w-8 rounded-lg" />
-              <span className="text-lg font-bold text-gray-900 dark:text-white">NetAutomate</span>
+              <span className="text-lg font-bold text-slate-900 dark:text-white">NetAutomate</span>
             </Link>
           </div>
 
-          {/* Right side - Command palette, Theme toggle and Status indicator */}
-          <div className="flex items-center space-x-2">
+          {/* Right side - Command palette, Language, Theme toggle and Status indicator */}
+          <div className="flex items-center space-x-1.5">
             {onOpenCommandPalette && (
               <button
                 type="button"
                 onClick={onOpenCommandPalette}
-                className="p-2 rounded-lg text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
+                className="p-2 rounded-lg text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
                 title="Quick search & commands (Ctrl+K)"
                 aria-label="Open command palette"
               >
@@ -107,15 +110,26 @@ function Sidebar({ connectionStatus = { backend: 'checking', database: 'checking
               </button>
             )}
             <button
+              type="button"
+              onClick={toggleLanguage}
+              className="px-2 py-1.5 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              title={t('nav.switchLanguage')}
+              aria-label={t('nav.switchLanguage')}
+            >
+              {language.toUpperCase()}
+            </button>
+            <button
+              type="button"
               onClick={toggleTheme}
-              className="p-2 rounded-lg text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
-              title={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
+              className="p-2 rounded-lg text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              title={isDark ? t('nav.switchToLight') : t('nav.switchToDark')}
+              aria-label={isDark ? t('nav.switchToLight') : t('nav.switchToDark')}
             >
               {isDark ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />}
             </button>
             <div className={`h-2 w-2 rounded-full ${getStatusDisplay(overallStatus).color} ${overallStatus === 'checking' ? 'status-pulse' : ''}`}></div>
-            <span className="text-xs text-gray-500 dark:text-gray-400 hidden sm:inline">
-              {overallStatus === 'connected' ? 'Online' : overallStatus === 'error' ? 'Offline' : 'Checking...'}
+            <span className="text-xs text-slate-600 dark:text-slate-400 hidden sm:inline">
+              {overallStatus === 'connected' ? t('nav.online') : overallStatus === 'error' ? t('nav.offline') : t('nav.checking')}
             </span>
           </div>
         </div>
@@ -132,7 +146,7 @@ function Sidebar({ connectionStatus = { backend: 'checking', database: 'checking
 
       {/* Sidebar */}
       <div className={`
-        fixed inset-y-0 left-0 z-50 bg-white dark:bg-gray-900 shadow-xl border-r border-gray-200 dark:border-gray-700
+        fixed inset-y-0 left-0 z-50 bg-white dark:bg-slate-900 shadow-xl border-r border-slate-200 dark:border-slate-800
         lg:translate-x-0 lg:static lg:inset-0
         ${isCollapsed ? 'lg:w-20' : 'lg:w-64'}
         ${isMobileMenuOpen ? 'translate-x-0 w-72' : '-translate-x-full lg:translate-x-0'}
@@ -140,26 +154,28 @@ function Sidebar({ connectionStatus = { backend: 'checking', database: 'checking
       `}>
         <div className="flex flex-col h-full">
           {/* Desktop Logo */}
-          <div className="hidden lg:flex items-center justify-between px-4 py-4 border-b border-gray-200 dark:border-gray-700">
+          <div className="hidden lg:flex items-center justify-between px-4 py-4 border-b border-slate-200 dark:border-slate-800">
             <Link to="/" className={`flex items-center ${isCollapsed ? 'justify-center w-full' : 'space-x-3'}`}>
               <img src="/logo.png" alt="Network Management Platform" className="h-10 w-10 rounded-lg flex-shrink-0" />
               {!isCollapsed && (
                 <div className="overflow-hidden">
-                  <span className="text-xl font-bold text-gray-900 dark:text-white whitespace-nowrap">NetAutomate</span>
-                  <p className="text-sm text-gray-500 dark:text-gray-400 whitespace-nowrap">Network Platform</p>
+                  <span className="text-xl font-bold text-slate-900 dark:text-white whitespace-nowrap">NetAutomate</span>
+                  <p className="text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">{t('nav.platformTagline')}</p>
                 </div>
               )}
             </Link>
           </div>
 
-          {/* Toggle Button - Desktop Only */}
+          {/* Toggle Button - Desktop Only (Accessible 28px+ target with focus ring) */}
           <button
+            type="button"
             onClick={onToggleCollapse}
-            className="hidden lg:flex absolute -right-3 top-20 z-50 items-center justify-center w-6 h-6 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-full shadow-md hover:bg-gray-50 dark:hover:bg-gray-700 hover:border-gray-400 transition-colors duration-200"
-            title={isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            aria-label={isCollapsed ? t('nav.expandSidebar') : t('nav.collapseSidebar')}
+            className="hidden lg:flex absolute -right-3.5 top-20 z-50 items-center justify-center w-7 h-7 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-full shadow-md hover:bg-slate-50 dark:hover:bg-slate-700 hover:border-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-colors duration-200"
+            title={isCollapsed ? t('nav.expandSidebar') : t('nav.collapseSidebar')}
           >
             <ChevronLeft
-              className={`h-4 w-4 text-gray-600 dark:text-gray-300 transition-transform duration-300 ease-smooth ${
+              className={`h-4 w-4 text-slate-600 dark:text-slate-300 transition-transform duration-300 ease-smooth ${
                 isCollapsed ? 'rotate-180' : ''
               }`}
             />
@@ -178,14 +194,14 @@ function Sidebar({ connectionStatus = { backend: 'checking', database: 'checking
                 aria-label="Open command palette"
                 className={`w-full flex items-center ${
                   isCollapsed ? 'justify-center px-2 py-2.5' : 'justify-between px-3 py-2'
-                } rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/80 text-xs text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200 hover:border-gray-300 dark:hover:border-gray-600 transition-colors`}
+                } rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 transition-colors`}
               >
                 <span className="flex items-center gap-2">
                   <Search className="h-4 w-4 shrink-0" />
-                  {!isCollapsed && <span>Quick Search...</span>}
+                  {!isCollapsed && <span>{t('nav.quickSearch')}</span>}
                 </span>
                 {!isCollapsed && (
-                  <kbd className="px-1.5 py-0.5 text-[10px] font-mono bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded">
+                  <kbd className="px-1.5 py-0.5 text-[10px] font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-600 dark:text-slate-400">
                     Ctrl K
                   </kbd>
                 )}
@@ -198,25 +214,27 @@ function Sidebar({ connectionStatus = { backend: 'checking', database: 'checking
             {navigation.map((item) => {
               const isActive = location.pathname === item.href;
               const Icon = item.icon;
+              const label = t(item.key);
               
               return (
                 <Link
-                  key={item.name}
+                  key={item.href}
                   to={item.href}
                   onClick={() => setIsMobileMenuOpen(false)}
-                  title={isCollapsed ? item.name : undefined}
-                  className={`flex items-center ${isCollapsed ? 'justify-center px-2' : 'px-4'} py-3 rounded-xl text-sm font-medium transition-all duration-200 group nav-item-hover ${
+                  title={isCollapsed ? label : undefined}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`flex items-center ${isCollapsed ? 'justify-center px-2' : 'px-4'} py-2.5 rounded-xl text-sm font-medium transition-all duration-200 group nav-item-hover ${
                     isActive
-                      ? 'bg-gradient-to-r from-blue-50 to-blue-100 dark:from-blue-900/50 dark:to-blue-800/50 text-blue-700 dark:text-blue-300 shadow-sm border-l-4 border-blue-500'
-                      : 'text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white hover:bg-gray-50 dark:hover:bg-gray-800'
+                      ? 'bg-gradient-to-r from-blue-50 to-blue-100/80 dark:from-blue-950/80 dark:to-blue-900/40 text-blue-700 dark:text-blue-300 shadow-sm border-l-4 border-blue-500'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100/70 dark:hover:bg-slate-800/70'
                   }`}
                 >
                   <Icon className={`h-5 w-5 flex-shrink-0 transition-colors duration-200 ${
-                    isActive ? 'text-blue-600 dark:text-blue-400' : 'text-gray-400 dark:text-gray-500 group-hover:text-gray-600 dark:group-hover:text-gray-300'
-                  } ${!isCollapsed && 'mr-4'}`} />
+                    isActive ? 'text-blue-600 dark:text-blue-400' : 'text-slate-500 dark:text-slate-400 group-hover:text-slate-700 dark:group-hover:text-slate-200'
+                  } ${!isCollapsed && 'mr-3.5'}`} />
                   {!isCollapsed && (
                     <>
-                      <span className="font-medium whitespace-nowrap">{item.name}</span>
+                      <span className="font-medium whitespace-nowrap">{label}</span>
                       {isActive && (
                         <div className="ml-auto">
                           <div className="w-2 h-2 bg-blue-500 rounded-full"></div>
@@ -229,28 +247,42 @@ function Sidebar({ connectionStatus = { backend: 'checking', database: 'checking
             })}
           </nav>
 
-          {/* Desktop System Status */}
+          {/* Desktop Quick Language + System Status */}
           <div
-            className={`hidden lg:flex items-center ${isCollapsed ? 'justify-center px-2 py-2' : 'justify-between px-4 py-2'} border-t border-gray-200 dark:border-gray-700 text-xs text-gray-500 dark:text-gray-400`}
+            className={`hidden lg:flex items-center ${isCollapsed ? 'justify-center px-2 py-2' : 'justify-between px-4 py-2.5'} border-t border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400`}
             title={`Backend: ${connectionStatus.backend} | Database: ${connectionStatus.database}`}
           >
             <div className="flex items-center gap-2">
               <span className={`h-2 w-2 rounded-full flex-shrink-0 ${getStatusDisplay(overallStatus).color} ${overallStatus === 'checking' ? 'status-pulse' : ''}`} />
               {!isCollapsed && (
                 <span className="font-medium">
-                  {overallStatus === 'connected' ? 'API Online' : overallStatus === 'error' ? 'API Offline' : 'Checking API'}
+                  {overallStatus === 'connected' ? t('nav.apiOnline') : overallStatus === 'error' ? t('nav.apiOffline') : t('nav.checkingApi')}
                 </span>
               )}
             </div>
-            {!isCollapsed && connectionStatus.version && (
-              <span className="font-mono text-[11px] text-gray-400 dark:text-gray-500 tabular-nums">
-                v{connectionStatus.version}
-              </span>
+            {!isCollapsed && (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={toggleLanguage}
+                  aria-label={t('nav.switchLanguage')}
+                  title={t('nav.switchLanguage')}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold text-[11px] transition-colors"
+                >
+                  <Languages className="h-3 w-3 text-blue-600 dark:text-blue-400" />
+                  <span>{language.toUpperCase()}</span>
+                </button>
+                {connectionStatus.version && (
+                  <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                    v{connectionStatus.version}
+                  </span>
+                )}
+              </div>
             )}
           </div>
 
           {/* User Menu */}
-          <div className={`p-4 border-t border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/50 ${isCollapsed ? 'flex flex-col items-center' : ''}`}>
+          <div className={`p-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 ${isCollapsed ? 'flex flex-col items-center' : ''}`}>
             <UserMenu collapsed={isCollapsed} />
           </div>
         </div>

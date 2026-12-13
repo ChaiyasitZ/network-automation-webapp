@@ -26,6 +26,7 @@ import { useConfirmation } from '../hooks/useConfirmation';
 
 import { useConfigurationHistoryQuery, useInvalidateNetworkQueries } from '../hooks/useApiQueries';
 import { useAuth } from '../context/AuthContext';
+import { useLanguage } from '../i18n/languageContextValue';
 
 function ConfigurationHistory() {
   const { getItemsPerPage } = useResponsive();
@@ -33,6 +34,7 @@ function ConfigurationHistory() {
   const defaultItemsPerPage = getItemsPerPage('list');
   const { invalidateConfigurations, invalidateAuditLogs } = useInvalidateNetworkQueries();
   const { can } = useAuth();
+  const { t } = useLanguage();
   const canDeleteConfig = can('configs:delete');
   const canApproveConfig = can('configs:approve');
   const canRollbackConfig = can('configs:rollback');
@@ -241,8 +243,8 @@ function ConfigurationHistory() {
     <div className="space-y-4">
       {/* Header */}
       <PageHeader
-        title="Configuration History"
-        subtitle="View, manage, and rollback your generated and deployed configurations"
+        title={t('history.title')}
+        subtitle={t('history.subtitle')}
         icon={HistoryIcon}
         iconColor="blue"
         actions={
@@ -267,7 +269,7 @@ function ConfigurationHistory() {
                 ) : (
                   <>
                     <Trash2Icon className="h-4 w-4 mr-2" />
-                    Clear All ({groupedConfigurations.length})
+                    {t('history.clearAll')} ({groupedConfigurations.length})
                   </>
                 )}
               </button>
@@ -279,7 +281,7 @@ function ConfigurationHistory() {
               className="btn btn-secondary btn-md"
             >
               <RefreshCwIcon className={`h-4 w-4 mr-2 ${loading ? 'animate-spin' : ''}`} />
-              {loading ? 'Refreshing...' : 'Refresh'}
+              {loading ? t('common.refreshing') : t('common.refresh')}
             </button>
           </>
         }
@@ -287,21 +289,21 @@ function ConfigurationHistory() {
 
       {/* Filter Controls */}
       <div className="card p-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center space-x-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <div className="flex items-center space-x-2">
-              <FilterIcon className="h-5 w-5 text-gray-500 dark:text-gray-400" />
-              <span className="text-sm font-medium text-gray-700 dark:text-gray-300">Filter by Status:</span>
+              <FilterIcon className="h-5 w-5 text-slate-500 dark:text-slate-400" />
+              <span className="text-sm font-medium text-slate-700 dark:text-slate-300">{t('history.filterByStatus')}</span>
             </div>
             
             {/* Filter Buttons */}
-            <div className="flex items-center space-x-2">
+            <div className="flex flex-wrap items-center gap-2">
               {[
-                { key: 'all', label: 'All', count: groupedConfigurations.length },
-                { key: 'generated', label: 'Generated', count: groupedConfigurations.filter(c => c.status === 'generated').length },
-                { key: 'deployed', label: 'Deployed', count: groupedConfigurations.filter(c => c.status === 'deployed').length },
-                { key: 'rolled_back', label: 'Rolled Back', count: groupedConfigurations.filter(c => c.status === 'rolled_back').length },
-                { key: 'failed', label: 'Failed', count: groupedConfigurations.filter(c => c.status === 'failed').length }
+                { key: 'all', label: t('common.all'), count: groupedConfigurations.length },
+                { key: 'generated', label: t('history.generated'), count: groupedConfigurations.filter(c => c.status === 'generated').length },
+                { key: 'deployed', label: t('history.deployed'), count: groupedConfigurations.filter(c => c.status === 'deployed').length },
+                { key: 'rolled_back', label: t('history.rolledBack'), count: groupedConfigurations.filter(c => c.status === 'rolled_back').length },
+                { key: 'failed', label: t('history.failed'), count: groupedConfigurations.filter(c => c.status === 'failed').length }
               ].map((filterOption) => (
                 <button
                   key={filterOption.key}

@@ -20,6 +20,7 @@ import { useResponsive } from '../hooks/useResponsive';
 import { useConfirmation } from '../hooks/useConfirmation';
 import { useDevicesQuery, useInvalidateNetworkQueries } from '../hooks/useApiQueries';
 import { useAuth } from '../context/AuthContext';
+import { useLanguage } from '../i18n/languageContextValue';
 
 function Devices() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -28,6 +29,7 @@ function Devices() {
   const formStyles = getFormStyles();
   const { invalidateDevices, invalidateAuditLogs } = useInvalidateNetworkQueries();
   const { can } = useAuth();
+  const { t } = useLanguage();
   const canWriteDevices = can('devices:write');
   const canUseSsh = can('devices:ssh');
 
@@ -45,7 +47,7 @@ function Devices() {
   const [selectedFilter, setSelectedFilter] = useState('all');
   const [searchTerm, setSearchTerm] = useState(() => searchParams.get('search') || '');
   const [currentPage, setCurrentPage] = useState(1);
-  const [itemsPerPage, setItemsPerPage] = useState(5); // Default to 5 items
+  const [itemsPerPage, setItemsPerPage] = useState(10); // Optimized for 10-30 device fleets
 
   const urlSearch = searchParams.get('search') || '';
   useEffect(() => {
@@ -358,8 +360,8 @@ function Devices() {
     <div className="space-y-6">
       {/* Header */}
       <PageHeader
-        title="Devices Management"
-        subtitle="Manage your network devices (switches and routers)"
+        title={t('devices.title')}
+        subtitle={t('devices.subtitle')}
         icon={ServerIcon}
         iconColor="blue"
         actions={
@@ -375,7 +377,7 @@ function Devices() {
                 className="btn btn-primary btn-md"
               >
                 <PlusIcon className="h-4 w-4 mr-2" />
-                Add Device
+                {t('devices.addDevice')}
               </button>
             )}
             <button
@@ -385,7 +387,7 @@ function Devices() {
               className="btn btn-secondary btn-md"
             >
               <RefreshCwIcon className={`h-4 w-4 mr-2 ${loading ? 'animate-spin' : ''}`} />
-              Refresh
+              {t('common.refresh')}
             </button>
           </>
         }
@@ -397,10 +399,10 @@ function Devices() {
           <div className="flex flex-col sm:flex-row gap-4 items-start sm:items-center justify-between">
             {/* Search */}
             <div className="relative flex-1 max-w-md">
-              <SearchIcon className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-400" />
+              <SearchIcon className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-slate-400" />
               <input
                 type="text"
-                placeholder="Search devices..."
+                placeholder={t('devices.searchPlaceholder')}
                 className="input pl-10"
                 value={searchTerm}
                 onChange={(e) => {
@@ -415,7 +417,7 @@ function Devices() {
             {/* Filter Buttons */}
             <div className="flex flex-wrap gap-2">
               {[
-                { key: 'all', label: 'All', count: filterCounts.all },
+                { key: 'all', label: t('common.all'), count: filterCounts.all },
                 { key: 'layer-2', label: 'L2 Switch', count: filterCounts['layer-2'] },
                 { key: 'layer-3', label: 'L3 Switch', count: filterCounts['layer-3'] },
                 { key: 'router', label: 'Routers', count: filterCounts.router },
