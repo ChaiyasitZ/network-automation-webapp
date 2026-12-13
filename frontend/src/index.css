@@ -380,7 +380,11 @@
   }
 
   .stat-icon-red {
-    @apply stat-icon bg-red-100 dark:bg-red-900/50 text-red-600 dark:text-red-400;
+    @apply stat-icon bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400;
+  }
+
+  .stat-icon-amber {
+    @apply stat-icon bg-amber-100 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400;
   }
 
   .stat-icon-cyan {

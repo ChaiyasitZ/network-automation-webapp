@@ -128,6 +128,29 @@ export function useAuditLogsQuery({ status = 'all', limit = 50, offset = 0 } = {
   });
 }
 
+export function useDriftAlertsQuery({ limit = 10, enabled = true } = {}) {
+  return useQuery({
+    queryKey: queryKeys.driftAlerts(limit),
+    queryFn: async () => {
+      try {
+        const response = await axios.get('/audit-logs', {
+          params: { action: 'backup.drift_detected', limit, offset: 0 },
+        });
+        return {
+          logs: response.data?.logs || [],
+          total: response.data?.total ?? 0,
+          tableReady: response.data?.tableReady !== false,
+        };
+      } catch {
+        return { logs: [], total: 0, tableReady: false };
+      }
+    },
+    staleTime: 30_000,
+    retry: 0,
+    enabled,
+  });
+}
+
 export function useWorkspaceUsersQuery({ enabled = true } = {}) {
   return useQuery({
     queryKey: queryKeys.users,

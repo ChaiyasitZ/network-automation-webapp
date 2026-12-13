@@ -10,6 +10,7 @@ export const queryKeys = {
   users: ['users'],
   templates: ['templates'],
   jobs: (limit = 10) => ['jobs', limit],
+  driftAlerts: (limit = 10) => ['auditLogs', 'drift', limit],
 };
 
 export const queryClient = new QueryClient({
